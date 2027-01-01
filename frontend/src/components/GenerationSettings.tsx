@@ -22,6 +22,7 @@ import {
   ArrowUpCircle,
 } from 'lucide-react';
 import { useStudioStore } from '../store/useStudioStore';
+import { GenerationResponse } from '../types';
 import { SettingsSummary } from './SettingsSummary';
 import { InpaintCanvas } from './InpaintCanvas';
 
@@ -93,6 +94,8 @@ export const GenerationSettings: React.FC<GenerationSettingsProps> = ({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [customDimOpen, setCustomDimOpen] = useState(false);
   const [copiedSeed, setCopiedSeed] = useState(false);
+  const [batchCount, setBatchCount] = useState<1 | 2 | 3 | 4>(1);
+  const [sweepMode, setSweepMode] = useState<'seed' | 'cfg' | 'steps'>('seed');
 
   useEffect(() => {
     fetch('/api/controlnet/types')
@@ -146,6 +149,111 @@ export const GenerationSettings: React.FC<GenerationSettingsProps> = ({
     }
   };
 
+  const handleBatchGenerate = async () => {
+    const store = useStudioStore.getState();
+    store.setErrorMessage(null);
+    store.setIsSubmitting(true);
+
+    try {
+      const base_request = {
+        mode: store.mode,
+        prompt: store.prompt.trim(),
+        negative_prompt: store.negative_prompt.trim(),
+        model: store.model,
+        width: store.width,
+        height: store.height,
+        steps: store.steps,
+        cfg_scale: store.cfg_scale,
+        sampler: store.sampler,
+        seed: store.seed ?? undefined,
+        denoise: store.denoise,
+        loras: store.loras,
+        source_image_id:
+          store.mode === 'img2img' || store.mode === 'inpaint' || store.mode === 'controlnet'
+            ? store.source_image_id
+            : undefined,
+        mask_image_id: store.mode === 'inpaint' ? store.mask_image_id : undefined,
+        controlnet_type: store.mode === 'controlnet' ? store.controlnet_type : undefined,
+        controlnet_model: store.mode === 'controlnet' ? store.controlnet_model : undefined,
+        controlnet_strength: store.mode === 'controlnet' ? store.controlnet_strength : undefined,
+        controlnet_start_percent: store.mode === 'controlnet' ? store.controlnet_start_percent : undefined,
+        controlnet_end_percent: store.mode === 'controlnet' ? store.controlnet_end_percent : undefined,
+        controlnet_preprocessor: store.mode === 'controlnet' ? store.controlnet_preprocessor : undefined,
+        priority: store.priority ?? 2,
+        client_request_id:
+          typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : undefined,
+        preset_name: store.selectedPreset?.name || undefined,
+        preset_version: store.selectedPreset?.version || undefined,
+      };
+
+      const res = await fetch('/api/batch/generate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          base_request,
+          count: batchCount,
+          sweep_mode: sweepMode,
+          cfg_delta: 1.0,
+          steps_delta: 4,
+        }),
+      });
+
+      if (!res.ok) {
+        let detail = 'Failed to submit batch generation.';
+        try {
+          const err = await res.json();
+          detail = err.detail || detail;
+        } catch {
+          // Keep default error detail if response body is not JSON
+        }
+        useStudioStore.getState().setErrorMessage(detail);
+        useStudioStore.getState().setIsSubmitting(false);
+        return;
+      }
+
+      const data: {
+        batch_id: string;
+        count: number;
+        sweep_mode: string;
+        jobs: GenerationResponse[];
+      } = await res.json();
+
+      if (Array.isArray(data.jobs) && data.jobs.length > 0) {
+        const latestStore = useStudioStore.getState();
+        latestStore.startGeneration(data.jobs[0]);
+        latestStore.setMobileView('preview');
+
+        try {
+          const gensRes = await fetch('/api/generations?limit=12');
+          if (gensRes.ok) {
+            const recentList: GenerationResponse[] = await gensRes.json();
+            useStudioStore.getState().setRecentGenerations(recentList);
+          } else {
+            const currentRecent = useStudioStore.getState().recentGenerations;
+            useStudioStore.getState().setRecentGenerations([
+              ...data.jobs,
+              ...currentRecent.filter((g) => !data.jobs.some((j) => j.id === g.id)),
+            ]);
+          }
+        } catch {
+          const currentRecent = useStudioStore.getState().recentGenerations;
+          useStudioStore.getState().setRecentGenerations([
+            ...data.jobs,
+            ...currentRecent.filter((g) => !data.jobs.some((j) => j.id === g.id)),
+          ]);
+        }
+      } else {
+        useStudioStore.getState().setIsSubmitting(false);
+      }
+    } catch (err: any) {
+      console.error('Batch generation initiation error:', err);
+      useStudioStore
+        .getState()
+        .setErrorMessage(err?.message || 'Error communicating with batch generation server.');
+      useStudioStore.getState().setIsSubmitting(false);
+    }
+  };
+
   const validateAndGenerate = () => {
     if (isGenerating || isSubmitting) return;
     if (!prompt.trim()) {
@@ -187,7 +295,11 @@ export const GenerationSettings: React.FC<GenerationSettingsProps> = ({
       return;
     }
 
-    onGenerate();
+    if (batchCount === 1) {
+      onGenerate();
+    } else {
+      handleBatchGenerate();
+    }
   };
 
   const handleCopySeed = () => {
@@ -923,6 +1035,93 @@ export const GenerationSettings: React.FC<GenerationSettingsProps> = ({
       {/* Settings Summary Widget */}
       <SettingsSummary />
 
+      {/* Batch Variations & Parameter Sweep Controls */}
+      <div className="p-3.5 rounded-xl bg-surface-elevated border border-border-subtle space-y-3">
+        <div className="flex items-center justify-between text-xs">
+          <span className="font-semibold uppercase tracking-wider text-text-muted flex items-center gap-1.5">
+            <Sliders className="w-3.5 h-3.5 text-accent" />
+            Batch Variations
+          </span>
+          <span className="font-mono text-[11px] text-text-dim">
+            {batchCount === 1
+              ? '1x Single Render'
+              : `${batchCount}x ${sweepMode.toUpperCase()} Sweep`}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-4 gap-1.5 bg-surface p-1 rounded-lg border border-border-subtle">
+          {([1, 2, 3, 4] as const).map((count) => (
+            <button
+              key={count}
+              type="button"
+              onClick={() => setBatchCount(count)}
+              className={`py-1.5 px-2 rounded-md text-xs font-mono font-medium transition-all ${
+                batchCount === count
+                  ? 'bg-surface-elevated text-accent font-semibold shadow-sm border border-border-subtle'
+                  : 'text-text-muted hover:text-text-primary'
+              }`}
+            >
+              {count}x
+            </button>
+          ))}
+        </div>
+
+        {batchCount > 1 && (
+          <div className="space-y-2 pt-2 border-t border-border-subtle">
+            <div className="flex items-center justify-between text-[11px]">
+              <span className="text-text-muted font-medium">Sweep Mode</span>
+              <span className="font-mono text-accent text-[10px]">
+                {sweepMode === 'seed'
+                  ? 'Seed +1 / job'
+                  : sweepMode === 'cfg'
+                  ? 'CFG +1.0 / job'
+                  : 'Steps +4 / job'}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-3 gap-1.5 bg-surface p-1 rounded-lg border border-border-subtle">
+              {(
+                [
+                  { id: 'seed', label: 'Seed' },
+                  { id: 'cfg', label: 'CFG Scale' },
+                  { id: 'steps', label: 'Steps' },
+                ] as const
+              ).map((option) => (
+                <button
+                  key={option.id}
+                  type="button"
+                  onClick={() => setSweepMode(option.id)}
+                  className={`py-1.5 px-2 rounded-md text-[11px] font-medium transition-all ${
+                    sweepMode === option.id
+                      ? 'bg-accent text-background font-semibold shadow-sm'
+                      : 'text-text-muted hover:text-text-primary'
+                  }`}
+                >
+                  {option.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="px-2.5 py-1.5 rounded-lg bg-surface border border-border-subtle text-[10px] font-mono text-text-muted flex items-center justify-between">
+              <span>Preview:</span>
+              <span className="text-text-primary truncate ml-2">
+                {sweepMode === 'seed'
+                  ? seed !== null
+                    ? Array.from({ length: batchCount }, (_, i) => seed + i).join(' · ')
+                    : `Random base → +0..+${batchCount - 1}`
+                  : sweepMode === 'cfg'
+                  ? Array.from({ length: batchCount }, (_, i) =>
+                      Math.min(20, Math.max(1, Number((cfg_scale + i * 1.0).toFixed(2))))
+                    ).join(' · ')
+                  : Array.from({ length: batchCount }, (_, i) =>
+                      Math.min(80, Math.max(1, steps + i * 4))
+                    ).join(' · ')}
+              </span>
+            </div>
+          </div>
+        )}
+      </div>
+
       {/* Action Button: Generate or Cancel */}
       <div className="pt-2">
         {isGenerating ? (
@@ -958,7 +1157,7 @@ export const GenerationSettings: React.FC<GenerationSettingsProps> = ({
             {isSubmitting ? (
               <>
                 <div className="w-4 h-4 border-2 border-accent border-t-transparent rounded-full animate-spin" />
-                <span>Submitting Generation...</span>
+                <span>{batchCount > 1 ? `Submitting ${batchCount}x Batch...` : 'Submitting Generation...'}</span>
               </>
             ) : (
               <>
@@ -974,9 +1173,13 @@ export const GenerationSettings: React.FC<GenerationSettingsProps> = ({
                     ? 'Select Guide Image for ControlNet'
                     : mode === 'controlnet' && (!controlnet_model || availableControlNetModels.length === 0)
                     ? 'ControlNet Model Unavailable'
+                    : batchCount > 1
+                    ? `Generate ${batchCount}x Batch (${sweepMode.toUpperCase()})`
                     : 'Generate Image'}
                 </span>
-                <span className="text-[11px] opacity-70 font-mono ml-2">(Ctrl+Enter)</span>
+                {batchCount === 1 && (
+                  <span className="text-[11px] opacity-70 font-mono ml-2">(Ctrl+Enter)</span>
+                )}
               </>
             )}
           </button>

@@ -1,6 +1,34 @@
-import React from 'react';
-import { Sparkles, Trash2, EyeOff, Tag } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Aperture,
+  BookmarkPlus,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  EyeOff,
+  History,
+  Minus,
+  Plus,
+  Sparkles,
+  Tag,
+  Trash2,
+} from 'lucide-react';
 import { useStudioStore } from '../store/useStudioStore';
+import {
+  PROMPT_HISTORY_MAX_ITEMS,
+  PROMPT_WEIGHT_STEP,
+  PromptHistoryItem,
+  STYLE_OPTICS_CHIPS,
+  SelectionRange,
+  adjustPromptWeight,
+  clearPromptHistory,
+  deletePromptHistoryEntry,
+  formatRelativeTimestamp,
+  hasPromptTag,
+  loadPromptHistory,
+  savePromptHistoryEntry,
+  togglePromptTag,
+} from '../lib/promptHelpers';
 
 export const PromptComposer: React.FC = () => {
   const {
@@ -12,6 +40,19 @@ export const PromptComposer: React.FC = () => {
     loras,
     loraVault,
   } = useStudioStore();
+
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const selectionRef = useRef<SelectionRange | null>(null);
+  const lastWeightPromptRef = useRef<string | null>(null);
+  const historyContainerRef = useRef<HTMLDivElement | null>(null);
+  const snapshotTimerRef = useRef<number | null>(null);
+
+  const [styleOpticsOpen, setStyleOpticsOpen] = useState(true);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyItems, setHistoryItems] = useState<PromptHistoryItem[]>(() =>
+    loadPromptHistory()
+  );
+  const [snapshotSaved, setSnapshotSaved] = useState(false);
 
   const negativePresets = [
     {
@@ -31,15 +72,186 @@ export const PromptComposer: React.FC = () => {
   const promptLimit = 4000;
   const isPromptTooLong = prompt.length > promptLimit;
 
+  // Clear stale selection if prompt was replaced externally (preset, clear, history restore)
+  useEffect(() => {
+    if (
+      prompt !== lastWeightPromptRef.current &&
+      document.activeElement !== textareaRef.current
+    ) {
+      selectionRef.current = null;
+    }
+    lastWeightPromptRef.current = null;
+  }, [prompt]);
+
+  // Close History popover on outside click or Escape key
+  useEffect(() => {
+    if (!historyOpen) return;
+
+    const handleMouseDown = (e: MouseEvent) => {
+      if (
+        historyContainerRef.current &&
+        !historyContainerRef.current.contains(e.target as Node)
+      ) {
+        setHistoryOpen(false);
+      }
+    };
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setHistoryOpen(false);
+      }
+    };
+
+    document.addEventListener('mousedown', handleMouseDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleMouseDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [historyOpen]);
+
+  useEffect(() => {
+    return () => {
+      if (snapshotTimerRef.current !== null) {
+        window.clearTimeout(snapshotTimerRef.current);
+      }
+    };
+  }, []);
+
+  const syncSelectionFromElement = (el: HTMLTextAreaElement) => {
+    selectionRef.current = {
+      start: el.selectionStart ?? 0,
+      end: el.selectionEnd ?? 0,
+    };
+  };
+
+  const handleAdjustWeight = (delta: number) => {
+    const activeEl = textareaRef.current;
+    const isFocused = activeEl && document.activeElement === activeEl;
+    const currentSelection = isFocused
+      ? {
+          start: activeEl.selectionStart ?? 0,
+          end: activeEl.selectionEnd ?? 0,
+        }
+      : selectionRef.current;
+
+    const result = adjustPromptWeight(
+      prompt,
+      delta,
+      currentSelection?.start,
+      currentSelection?.end
+    );
+
+    if (!result.changed && result.weight === null) return;
+
+    lastWeightPromptRef.current = result.prompt;
+    selectionRef.current = {
+      start: result.selectionStart,
+      end: result.selectionEnd,
+    };
+
+    if (result.changed) {
+      setPrompt(result.prompt);
+    }
+
+    if (isFocused && activeEl) {
+      const { selectionStart, selectionEnd } = result;
+      window.requestAnimationFrame(() => {
+        if (textareaRef.current) {
+          textareaRef.current.setSelectionRange(selectionStart, selectionEnd);
+        }
+      });
+    }
+  };
+
+  const handleSaveToHistory = (
+    positiveText: string,
+    negativeText: string,
+    showFeedback = false
+  ) => {
+    if (!positiveText.trim()) return;
+    setHistoryItems((prev) =>
+      savePromptHistoryEntry(prev, positiveText, negativeText)
+    );
+    if (showFeedback) {
+      setSnapshotSaved(true);
+      if (snapshotTimerRef.current !== null) {
+        window.clearTimeout(snapshotTimerRef.current);
+      }
+      snapshotTimerRef.current = window.setTimeout(() => {
+        setSnapshotSaved(false);
+      }, 1500);
+    }
+  };
+
+  const handleRestoreHistory = (item: PromptHistoryItem) => {
+    selectionRef.current = null;
+    setPrompt(item.prompt);
+    setNegativePrompt(item.negative_prompt);
+    setHistoryOpen(false);
+  };
+
+  const handleDeleteHistory = (
+    e: React.MouseEvent<HTMLButtonElement>,
+    id: string
+  ) => {
+    e.stopPropagation();
+    setHistoryItems((prev) => deletePromptHistoryEntry(prev, id));
+  };
+
+  const handleClearHistory = () => {
+    setHistoryItems(clearPromptHistory());
+  };
+
+  const activeStyleCount = STYLE_OPTICS_CHIPS.filter((chip) =>
+    hasPromptTag(prompt, chip)
+  ).length;
+
   return (
     <div className="space-y-4">
       {/* Positive Prompt */}
       <div className="space-y-1.5">
-        <div className="flex items-center justify-between">
-          <label className="text-xs font-semibold uppercase tracking-wider text-text-muted flex items-center gap-1.5">
-            Prompt
-          </label>
-          <div className="flex items-center space-x-2">
+        <div
+          ref={historyContainerRef}
+          className="relative flex flex-wrap items-center justify-between gap-2"
+        >
+          <div className="flex items-center gap-2">
+            <label className="text-xs font-semibold uppercase tracking-wider text-text-muted flex items-center gap-1.5">
+              Prompt
+            </label>
+            <div
+              className="inline-flex items-center rounded-md border border-border-subtle bg-surface-elevated overflow-hidden"
+              role="group"
+              aria-label="Prompt attention weight controls"
+            >
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => handleAdjustWeight(-PROMPT_WEIGHT_STEP)}
+                disabled={!prompt.trim()}
+                title="Decrease selected or last phrase weight (-0.1, min 0.5)"
+                aria-label="Decrease prompt phrase weight"
+                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 text-[10px] font-mono text-text-muted hover:text-text-primary hover:bg-surface-hover disabled:opacity-40 disabled:cursor-not-allowed transition-colors border-r border-border-subtle focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
+              >
+                <Minus className="w-2.5 h-2.5" />
+                Weight
+              </button>
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => handleAdjustWeight(PROMPT_WEIGHT_STEP)}
+                disabled={!prompt.trim()}
+                title="Increase selected or last phrase weight (+0.1, max 1.8)"
+                aria-label="Increase prompt phrase weight"
+                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 text-[10px] font-mono text-text-muted hover:text-accent hover:bg-surface-hover disabled:opacity-40 disabled:cursor-not-allowed transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
+              >
+                <Plus className="w-2.5 h-2.5" />
+                Weight
+              </button>
+            </div>
+          </div>
+
+          <div className="flex items-center flex-wrap gap-1.5">
             <span
               className={`text-[10px] font-mono ${
                 isPromptTooLong ? 'text-status-error font-bold' : 'text-text-dim'
@@ -47,16 +259,69 @@ export const PromptComposer: React.FC = () => {
             >
               {prompt.length} / {promptLimit}
             </span>
+
             <button
+              type="button"
+              onClick={() => handleSaveToHistory(prompt, negative_prompt, true)}
+              disabled={!prompt.trim()}
+              title="Save prompt snapshot to local history"
+              aria-label="Save prompt snapshot"
+              className={`text-[10px] font-mono px-1.5 py-0.5 rounded-md border inline-flex items-center gap-1 transition-colors disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent ${
+                snapshotSaved
+                  ? 'bg-status-success/15 border-status-success/40 text-status-success'
+                  : 'bg-surface-elevated border-border-subtle text-text-muted hover:text-text-primary hover:border-border-strong'
+              }`}
+            >
+              {snapshotSaved ? (
+                <>
+                  <Check className="w-2.5 h-2.5" />
+                  Saved
+                </>
+              ) : (
+                <>
+                  <BookmarkPlus className="w-2.5 h-2.5" />
+                  Snapshot
+                </>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setHistoryOpen((prev) => !prev)}
+              aria-expanded={historyOpen}
+              aria-haspopup="dialog"
+              aria-label="Open local prompt history"
+              className={`text-[10px] font-mono px-1.5 py-0.5 rounded-md border inline-flex items-center gap-1 transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent ${
+                historyOpen
+                  ? 'bg-accent/15 border-accent/40 text-accent'
+                  : 'bg-surface-elevated border-border-subtle text-text-muted hover:text-text-primary hover:border-border-strong'
+              }`}
+            >
+              <History className="w-2.5 h-2.5" />
+              History
+              {historyItems.length > 0 && (
+                <span className="text-[9px] px-1 rounded bg-surface border border-border-subtle text-text-dim">
+                  {historyItems.length}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
               onClick={() => setCopilotOpen(true)}
               className="text-xs text-accent hover:underline flex items-center gap-1 font-medium"
             >
               <Sparkles className="w-3 h-3" />
               Copilot Suggest
             </button>
+
             {prompt && (
               <button
-                onClick={() => setPrompt('')}
+                type="button"
+                onClick={() => {
+                  selectionRef.current = null;
+                  setPrompt('');
+                }}
                 className="text-xs text-text-dim hover:text-status-error transition-colors p-1 rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                 title="Clear prompt"
                 aria-label="Clear positive prompt text"
@@ -65,11 +330,92 @@ export const PromptComposer: React.FC = () => {
               </button>
             )}
           </div>
+
+          {/* Local Prompt History Popover */}
+          {historyOpen && (
+            <div
+              role="dialog"
+              aria-label="Local prompt history"
+              className="absolute right-0 top-full mt-1.5 z-40 w-80 max-w-[calc(100vw-3rem)] rounded-xl bg-surface border border-border-strong shadow-2xl overflow-hidden"
+            >
+              <div className="flex items-center justify-between px-3 py-2 bg-surface-elevated border-b border-border-subtle">
+                <div className="flex items-center gap-1.5">
+                  <History className="w-3.5 h-3.5 text-accent" />
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-text-primary">
+                    Prompt History
+                  </span>
+                  <span className="text-[10px] font-mono text-text-dim">
+                    {historyItems.length}/{PROMPT_HISTORY_MAX_ITEMS}
+                  </span>
+                </div>
+                {historyItems.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleClearHistory}
+                    className="text-[10px] font-mono text-text-dim hover:text-status-error transition-colors"
+                  >
+                    Clear all
+                  </button>
+                )}
+              </div>
+
+              {historyItems.length === 0 ? (
+                <div className="px-3 py-5 text-center text-xs text-text-dim">
+                  No saved prompts yet. Edit a prompt and blur the field or click
+                  Snapshot.
+                </div>
+              ) : (
+                <ul className="max-h-72 overflow-y-auto divide-y divide-border-subtle">
+                  {historyItems.map((item) => (
+                    <li
+                      key={item.id}
+                      className="flex items-start gap-2 px-3 py-2 hover:bg-surface-hover transition-colors"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => handleRestoreHistory(item)}
+                        className="flex-1 min-w-0 text-left space-y-1 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent rounded"
+                      >
+                        <p className="text-xs text-text-primary line-clamp-2 leading-snug">
+                          {item.prompt}
+                        </p>
+                        {item.negative_prompt && (
+                          <p className="text-[10px] font-mono text-text-dim truncate">
+                            Neg: {item.negative_prompt}
+                          </p>
+                        )}
+                        <span className="block text-[10px] font-mono text-text-dim">
+                          {formatRelativeTimestamp(item.savedAt)}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => handleDeleteHistory(e, item.id)}
+                        title="Delete saved prompt"
+                        aria-label="Delete saved prompt"
+                        className="p-1 rounded text-text-dim hover:text-status-error hover:bg-surface-elevated transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
         </div>
 
         <textarea
+          ref={textareaRef}
           value={prompt}
-          onChange={(e) => setPrompt(e.target.value)}
+          onChange={(e) => {
+            syncSelectionFromElement(e.currentTarget);
+            setPrompt(e.target.value);
+          }}
+          onSelect={(e) => syncSelectionFromElement(e.currentTarget)}
+          onClick={(e) => syncSelectionFromElement(e.currentTarget)}
+          onKeyUp={(e) => syncSelectionFromElement(e.currentTarget)}
+          onBlur={() => handleSaveToHistory(prompt, negative_prompt)}
           placeholder="Describe your subject, lighting, optics, and aesthetic composition..."
           rows={4}
           maxLength={4500}
@@ -79,6 +425,60 @@ export const PromptComposer: React.FC = () => {
               : 'border-border-subtle focus:border-accent focus:ring-accent'
           }`}
         />
+
+        {/* Collapsible Style & Optics Quick-Chips */}
+        <div className="rounded-lg border border-border-subtle bg-surface/60">
+          <button
+            type="button"
+            onClick={() => setStyleOpticsOpen((prev) => !prev)}
+            aria-expanded={styleOpticsOpen}
+            className="w-full flex items-center justify-between px-2.5 py-1.5 text-left hover:bg-surface-elevated/60 transition-colors rounded-lg focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
+          >
+            <span className="text-[10px] font-mono uppercase tracking-wider text-text-muted flex items-center gap-1.5">
+              <Aperture className="w-3 h-3 text-accent" />
+              Style &amp; Optics
+              {activeStyleCount > 0 && (
+                <span className="px-1.5 py-0.2 rounded bg-accent/15 border border-accent/30 text-accent font-medium">
+                  {activeStyleCount} active
+                </span>
+              )}
+            </span>
+            {styleOpticsOpen ? (
+              <ChevronDown className="w-3.5 h-3.5 text-text-dim" />
+            ) : (
+              <ChevronRight className="w-3.5 h-3.5 text-text-dim" />
+            )}
+          </button>
+
+          {styleOpticsOpen && (
+            <div className="px-2.5 pb-2 pt-0.5 flex flex-wrap gap-1.5">
+              {STYLE_OPTICS_CHIPS.map((chip) => {
+                const isActive = hasPromptTag(prompt, chip);
+                return (
+                  <button
+                    key={chip}
+                    type="button"
+                    onClick={() => setPrompt(togglePromptTag(prompt, chip))}
+                    aria-pressed={isActive}
+                    aria-label={`${isActive ? 'Remove' : 'Add'} ${chip}`}
+                    className={`text-[10px] px-2 py-0.5 rounded-md border font-mono inline-flex items-center gap-1 transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent ${
+                      isActive
+                        ? 'bg-accent/20 border-accent/40 text-accent font-medium hover:bg-accent/25'
+                        : 'bg-surface-elevated border-border-subtle text-text-muted hover:text-text-primary hover:border-border-strong'
+                    }`}
+                  >
+                    {isActive ? (
+                      <Check className="w-2.5 h-2.5" />
+                    ) : (
+                      <span>+</span>
+                    )}
+                    {chip}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
 
         {/* LoRA Trigger Words Insertion Chips */}
         {loras.length > 0 && (() => {
@@ -136,6 +536,7 @@ export const PromptComposer: React.FC = () => {
             </span>
             {negative_prompt && (
               <button
+                type="button"
                 onClick={() => setNegativePrompt('')}
                 className="text-xs text-text-dim hover:text-status-error transition-colors p-1 rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                 title="Clear negative prompt"

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Download,
   RotateCcw,
@@ -15,8 +15,11 @@ import {
   Crosshair,
   FileJson,
   Paintbrush,
+  SplitSquareHorizontal,
+  Lock,
 } from 'lucide-react';
 import { useStudioStore } from '../store/useStudioStore';
+import { ImageCompareSlider } from './ImageCompareSlider';
 
 interface PreviewPanelProps {
   onRetry?: () => void;
@@ -35,26 +38,37 @@ export const PreviewPanel: React.FC<PreviewPanelProps> = ({ onRetry }) => {
     telemetry,
     mode,
     source_image_preview,
+    setSeed,
   } = useStudioStore();
 
 
   const [metadataOpen, setMetadataOpen] = useState(true);
   const [copiedPrompt, setCopiedPrompt] = useState(false);
+  const [copiedMetadata, setCopiedMetadata] = useState(false);
+  const [seedLocked, setSeedLocked] = useState(false);
+  const [compareMode, setCompareMode] = useState(false);
   const [zoomMode, setZoomMode] = useState<'contain' | 'cover'>('contain');
 
-  const handleDownload = () => {
-    if (!activeGeneration?.image_url) return;
-    const a = document.createElement('a');
-    a.href = activeGeneration.image_url;
-    a.download = `forge_${activeGeneration.id.slice(0, 8)}.png`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-  };
+  const compareSourceUrl =
+    activeGeneration?.source_image_url || (mode !== 'txt2img' ? source_image_preview : null);
+  const canCompare = Boolean(activeGeneration?.image_url && compareSourceUrl);
+  const isComparing = compareMode && canCompare;
 
-  const handleDownloadMetadata = () => {
-    if (!activeGeneration) return;
-    const metadata = {
+  useEffect(() => {
+    setSeedLocked(false);
+    setCopiedMetadata(false);
+    setCopiedPrompt(false);
+  }, [activeGeneration?.id]);
+
+  useEffect(() => {
+    if (!canCompare && compareMode) {
+      setCompareMode(false);
+    }
+  }, [canCompare, compareMode]);
+
+  const buildMetadataPayload = () => {
+    if (!activeGeneration) return null;
+    return {
       prompt: activeGeneration.prompt,
       negative_prompt: activeGeneration.negative_prompt,
       checkpoint: activeGeneration.model,
@@ -72,6 +86,21 @@ export const PreviewPanel: React.FC<PreviewPanelProps> = ({ onRetry }) => {
       completed_at: activeGeneration.completed_at,
       comfy_prompt_id: activeGeneration.comfy_prompt_id,
     };
+  };
+
+  const handleDownload = () => {
+    if (!activeGeneration?.image_url) return;
+    const a = document.createElement('a');
+    a.href = activeGeneration.image_url;
+    a.download = `forge_${activeGeneration.id.slice(0, 8)}.png`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+  };
+
+  const handleDownloadMetadata = () => {
+    const metadata = buildMetadataPayload();
+    if (!metadata || !activeGeneration) return;
     const blob = new Blob([JSON.stringify(metadata, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -81,6 +110,25 @@ export const PreviewPanel: React.FC<PreviewPanelProps> = ({ onRetry }) => {
     a.click();
     document.body.removeChild(a);
     URL.revokeObjectURL(url);
+  };
+
+  const handleCopyMetadata = async () => {
+    const metadata = buildMetadataPayload();
+    if (!metadata) return;
+    try {
+      await navigator.clipboard.writeText(JSON.stringify(metadata, null, 2));
+      setCopiedMetadata(true);
+      setTimeout(() => setCopiedMetadata(false), 2000);
+    } catch (err) {
+      console.error('Failed to copy metadata JSON:', err);
+    }
+  };
+
+  const handleLockSeed = () => {
+    if (activeGeneration?.seed == null) return;
+    setSeed(activeGeneration.seed);
+    setSeedLocked(true);
+    setTimeout(() => setSeedLocked(false), 2000);
   };
 
   const handleCopyPrompt = () => {
@@ -110,7 +158,24 @@ export const PreviewPanel: React.FC<PreviewPanelProps> = ({ onRetry }) => {
 
         {/* Quick action buttons */}
         {activeGeneration?.image_url && !isGenerating && !isFailed && (
-          <div className="flex items-center space-x-2">
+          <div className="flex items-center space-x-1.5">
+            {canCompare && (
+              <button
+                type="button"
+                onClick={() => setCompareMode(!compareMode)}
+                aria-pressed={isComparing}
+                aria-label={isComparing ? 'Exit before and after comparison' : 'Compare source and generated image'}
+                className={`px-2 py-1.5 rounded-lg border text-xs font-medium flex items-center gap-1.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                  isComparing
+                    ? 'bg-accent/20 border-accent/40 text-accent'
+                    : 'bg-surface-elevated border-border-subtle text-text-muted hover:text-text-primary'
+                }`}
+                title="Compare source vs generated image"
+              >
+                <SplitSquareHorizontal className="w-3.5 h-3.5" />
+                <span>Compare</span>
+              </button>
+            )}
             <button
               onClick={() => setZoomMode(zoomMode === 'contain' ? 'cover' : 'contain')}
               aria-label={zoomMode === 'contain' ? 'Zoom to fill canvas' : 'Fit image to screen'}
@@ -148,12 +213,27 @@ export const PreviewPanel: React.FC<PreviewPanelProps> = ({ onRetry }) => {
               <Paintbrush className="w-3.5 h-3.5" />
             </button>
             <button
+              type="button"
+              onClick={handleCopyMetadata}
+              aria-label="Copy Metadata JSON"
+              className={`px-2 py-1.5 rounded-lg border text-xs font-medium flex items-center gap-1 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                copiedMetadata
+                  ? 'bg-status-success/15 border-status-success/40 text-status-success'
+                  : 'bg-surface-elevated border-border-subtle text-text-muted hover:text-text-primary'
+              }`}
+              title="Copy Metadata JSON"
+            >
+              {copiedMetadata ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+              <span className="hidden 2xl:inline">{copiedMetadata ? 'Copied JSON' : 'Copy Metadata JSON'}</span>
+            </button>
+            <button
               onClick={handleDownloadMetadata}
               aria-label="Export metadata JSON"
-              className="p-1.5 rounded-lg bg-surface-elevated border border-border-subtle text-text-muted hover:text-text-primary transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-              title="Export generation metadata JSON"
+              className="px-2 py-1.5 rounded-lg bg-surface-elevated border border-border-subtle text-text-muted hover:text-text-primary text-xs font-medium flex items-center gap-1 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              title="Export JSON"
             >
               <FileJson className="w-3.5 h-3.5" />
+              <span className="hidden 2xl:inline">Export JSON</span>
             </button>
             <button
               onClick={handleDownload}
@@ -256,15 +336,24 @@ export const PreviewPanel: React.FC<PreviewPanelProps> = ({ onRetry }) => {
             )}
           </div>
         ) : activeGeneration?.image_url ? (
-          /* State C: Active Image Display */
+          /* State C: Active Image Display or Before/After Comparison */
           <div className="relative max-h-full max-w-full flex items-center justify-center group">
-            <img
-              src={activeGeneration.image_url}
-              alt={activeGeneration.prompt}
-              className={`max-h-[calc(100vh-230px)] max-w-full rounded-xl shadow-2xl border border-border-subtle transition-all ${
-                zoomMode === 'cover' ? 'w-full h-full object-cover' : 'object-contain'
-              }`}
-            />
+            {isComparing && compareSourceUrl ? (
+              <ImageCompareSlider
+                sourceUrl={compareSourceUrl}
+                resultUrl={activeGeneration.image_url}
+                alt={activeGeneration.prompt}
+                zoomMode={zoomMode}
+              />
+            ) : (
+              <img
+                src={activeGeneration.image_url}
+                alt={activeGeneration.prompt}
+                className={`max-h-[calc(100vh-230px)] max-w-full rounded-xl shadow-2xl border border-border-subtle transition-all ${
+                  zoomMode === 'cover' ? 'w-full h-full object-cover' : 'object-contain'
+                }`}
+              />
+            )}
             {systemStatus?.demo_mode && (
               <div className="absolute bottom-3 left-1/2 -translate-x-1/2 px-3 py-1 rounded-full bg-background/90 backdrop-blur-md border border-accent/40 text-[11px] font-mono text-accent flex items-center gap-1.5 shadow-lg pointer-events-none">
                 <span className="w-1.5 h-1.5 rounded-full bg-accent animate-pulse" />
@@ -318,16 +407,42 @@ export const PreviewPanel: React.FC<PreviewPanelProps> = ({ onRetry }) => {
       {/* Metadata Collapsible Drawer */}
       {activeGeneration && !isFailed && (
         <div className="border-t border-border-subtle bg-surface shrink-0">
-          <button
-            onClick={() => setMetadataOpen(!metadataOpen)}
-            className="w-full px-5 py-2.5 flex items-center justify-between text-xs text-text-muted hover:text-text-primary transition-colors bg-surface-elevated/20"
-          >
-            <span className="flex items-center gap-1.5 font-medium">
+          <div className="w-full px-5 py-2.5 flex items-center justify-between text-xs bg-surface-elevated/20">
+            <button
+              type="button"
+              onClick={() => setMetadataOpen(!metadataOpen)}
+              className="flex-1 flex items-center gap-1.5 font-medium text-text-muted hover:text-text-primary transition-colors text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent rounded"
+            >
               <Info className="w-3.5 h-3.5 text-accent" />
-              Generation Parameters & Reproducibility
-            </span>
-            {metadataOpen ? <ChevronDown className="w-4 h-4" /> : <ChevronUp className="w-4 h-4" />}
-          </button>
+              <span>Generation Parameters & Reproducibility</span>
+            </button>
+            <div className="flex items-center gap-2 ml-3 shrink-0">
+              {activeGeneration.seed != null && (
+                <button
+                  type="button"
+                  onClick={handleLockSeed}
+                  aria-label={`Lock seed ${activeGeneration.seed}`}
+                  title={`Reuse seed ${activeGeneration.seed} in studio form`}
+                  className={`px-2 py-1 rounded-md border text-[11px] font-medium flex items-center gap-1 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                    seedLocked
+                      ? 'bg-status-success/15 border-status-success/40 text-status-success'
+                      : 'bg-surface-elevated border-border-subtle text-text-muted hover:text-accent hover:border-accent/40'
+                  }`}
+                >
+                  {seedLocked ? <Check className="w-3 h-3" /> : <Lock className="w-3 h-3" />}
+                  <span>{seedLocked ? 'Seed Locked' : 'Lock Seed'}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setMetadataOpen(!metadataOpen)}
+                aria-label={metadataOpen ? 'Collapse generation metadata' : 'Expand generation metadata'}
+                className="p-0.5 text-text-muted hover:text-text-primary transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent rounded"
+              >
+                {metadataOpen ? <ChevronDown className="w-4 h-4" /> : <ChevronUp className="w-4 h-4" />}
+              </button>
+            </div>
+          </div>
 
           {metadataOpen && (
             <div className="px-5 pb-4 pt-2 space-y-2.5 text-xs border-t border-border-subtle/50 font-mono">

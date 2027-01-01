@@ -3,6 +3,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
+from app.api.batch import router as batch_router
 from app.api.comfyui import router as comfyui_router
 from app.api.controlnet import router as controlnet_router
 from app.api.copilot import router as copilot_router
@@ -61,6 +62,7 @@ app.include_router(training_router, prefix="/api")
 app.include_router(comfyui_router, prefix="/api")
 app.include_router(controlnet_router, prefix="/api")
 app.include_router(generations_router, prefix="/api")
+app.include_router(batch_router, prefix="/api")
 app.include_router(presets_router, prefix="/api")
 app.include_router(queue_router, prefix="/api")
 app.include_router(copilot_router, prefix="/api")

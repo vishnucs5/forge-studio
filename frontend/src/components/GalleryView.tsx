@@ -21,9 +21,31 @@ import {
   Paintbrush,
   Target,
   Bookmark,
+  BarChart3,
+  ChevronDown,
+  ChevronUp,
+  Columns2,
+  ArrowLeftRight,
 } from 'lucide-react';
 import { useStudioStore } from '../store/useStudioStore';
 import { GenerationResponse } from '../types';
+
+interface AnalyticsSummary {
+  total_generations: number;
+  completed_count: number;
+  failed_count: number;
+  success_rate_pct: number;
+  avg_duration_ms: number;
+  top_model: string | null;
+  top_sampler: string | null;
+  mode_breakdown: {
+    txt2img: number;
+    img2img: number;
+    inpaint: number;
+    controlnet: number;
+  };
+  avg_steps: number;
+}
 
 export const GalleryView: React.FC = () => {
   const { reuseSettings, sendToImg2Img, sendToInpaint, sendToControlNet, setActiveNav } = useStudioStore();
@@ -38,9 +60,46 @@ export const GalleryView: React.FC = () => {
   const [copyPresetName, setCopyPresetName] = useState('');
   const [copyPresetSuccess, setCopyPresetSuccess] = useState(false);
 
+  // Studio Analytics Summary state
+  const [analytics, setAnalytics] = useState<AnalyticsSummary | null>(null);
+  const [analyticsLoading, setAnalyticsLoading] = useState(true);
+  const [analyticsExpanded, setAnalyticsExpanded] = useState(true);
+
+  // Side-by-Side Comparison state
+  const [compareMode, setCompareMode] = useState(false);
+  const [compareItems, setCompareItems] = useState<GenerationResponse[]>([]);
+  const [comparePanelOpen, setComparePanelOpen] = useState(false);
+  const [diffsOnly, setDiffsOnly] = useState(false);
+
   useEffect(() => {
     fetchGenerations();
   }, [searchQuery, modeFilter]);
+
+  useEffect(() => {
+    fetchAnalytics();
+  }, []);
+
+  const fetchAnalytics = async () => {
+    setAnalyticsLoading(true);
+    try {
+      const res = await fetch('/api/analytics/summary');
+      if (res.ok) {
+        const data: AnalyticsSummary = await res.json();
+        setAnalytics(data);
+      } else {
+        setAnalytics(null);
+      }
+    } catch {
+      setAnalytics(null);
+    } finally {
+      setAnalyticsLoading(false);
+    }
+  };
+
+  const handleRefreshAll = () => {
+    fetchGenerations();
+    fetchAnalytics();
+  };
 
   const fetchGenerations = async () => {
     setLoading(true);
@@ -119,10 +178,16 @@ export const GalleryView: React.FC = () => {
       const res = await fetch(`/api/generations/${gen.id}`, { method: 'DELETE' });
       if (res.ok) {
         setGenerations((prev) => prev.filter((g) => g.id !== gen.id));
+        setCompareItems((prev) => {
+          const next = prev.filter((item) => item.id !== gen.id);
+          if (next.length < 2) setComparePanelOpen(false);
+          return next;
+        });
         if (selected?.id === gen.id) {
           const remaining = generations.filter((g) => g.id !== gen.id);
           setSelected(remaining.length > 0 ? remaining[0] : null);
         }
+        fetchAnalytics();
       }
     } catch (err) {
       console.error('Failed to delete generation:', err);
@@ -140,12 +205,133 @@ export const GalleryView: React.FC = () => {
     }
   };
 
+  const toggleCompareMode = () => {
+    if (compareMode) {
+      setCompareMode(false);
+      setCompareItems([]);
+      setComparePanelOpen(false);
+    } else {
+      setCompareMode(true);
+    }
+  };
+
+  const handleCardClick = (gen: GenerationResponse) => {
+    if (!compareMode) {
+      setSelected(gen);
+      return;
+    }
+
+    if (gen.status !== 'completed' || !gen.image_url) {
+      return;
+    }
+
+    setSelected(gen);
+    setCompareItems((prev) => {
+      const exists = prev.some((item) => item.id === gen.id);
+      if (exists) {
+        const next = prev.filter((item) => item.id !== gen.id);
+        if (next.length < 2) setComparePanelOpen(false);
+        return next;
+      }
+      if (prev.length < 2) {
+        const next = [...prev, gen];
+        if (next.length === 2) setComparePanelOpen(true);
+        return next;
+      }
+      const next = [prev[0], gen];
+      setComparePanelOpen(true);
+      return next;
+    });
+  };
+
+  const formatLoras = (gen: GenerationResponse) => {
+    if (!gen.loras || gen.loras.length === 0) return 'None';
+    return gen.loras.map((l) => `${l.name} (${l.strength.toFixed(2)}x)`).join(', ');
+  };
+
+  const formatDuration = (ms?: number | null) => {
+    if (ms === null || ms === undefined || ms <= 0) return 'N/A';
+    return `${(ms / 1000).toFixed(1)}s`;
+  };
+
+  const compareItemA = compareItems[0] || null;
+  const compareItemB = compareItems[1] || null;
+  const comparisonRows =
+    compareItemA && compareItemB
+      ? [
+          {
+            label: 'Seed',
+            valA: compareItemA.seed !== null && compareItemA.seed !== undefined ? String(compareItemA.seed) : 'Random',
+            valB: compareItemB.seed !== null && compareItemB.seed !== undefined ? String(compareItemB.seed) : 'Random',
+            differs: (compareItemA.seed ?? null) !== (compareItemB.seed ?? null),
+            delta: null as string | null,
+          },
+          {
+            label: 'Steps',
+            valA: String(compareItemA.steps),
+            valB: String(compareItemB.steps),
+            differs: compareItemA.steps !== compareItemB.steps,
+            delta:
+              compareItemA.steps !== compareItemB.steps
+                ? `${compareItemB.steps - compareItemA.steps > 0 ? '+' : ''}${compareItemB.steps - compareItemA.steps}`
+                : null,
+          },
+          {
+            label: 'CFG Scale',
+            valA: compareItemA.cfg_scale.toFixed(1),
+            valB: compareItemB.cfg_scale.toFixed(1),
+            differs: Math.abs(compareItemA.cfg_scale - compareItemB.cfg_scale) > 0.001,
+            delta:
+              Math.abs(compareItemA.cfg_scale - compareItemB.cfg_scale) > 0.001
+                ? `${compareItemB.cfg_scale - compareItemA.cfg_scale > 0 ? '+' : ''}${(
+                    compareItemB.cfg_scale - compareItemA.cfg_scale
+                  ).toFixed(1)}`
+                : null,
+          },
+          {
+            label: 'Sampler',
+            valA: compareItemA.sampler,
+            valB: compareItemB.sampler,
+            differs: compareItemA.sampler !== compareItemB.sampler,
+            delta: null,
+          },
+          {
+            label: 'Dimensions',
+            valA: `${compareItemA.width} × ${compareItemA.height}`,
+            valB: `${compareItemB.width} × ${compareItemB.height}`,
+            differs: compareItemA.width !== compareItemB.width || compareItemA.height !== compareItemB.height,
+            delta: null,
+          },
+          {
+            label: 'LoRAs',
+            valA: formatLoras(compareItemA),
+            valB: formatLoras(compareItemB),
+            differs: formatLoras(compareItemA) !== formatLoras(compareItemB),
+            delta: null,
+          },
+          {
+            label: 'Model',
+            valA: compareItemA.model,
+            valB: compareItemB.model,
+            differs: compareItemA.model !== compareItemB.model,
+            delta: null,
+          },
+          {
+            label: 'Mode',
+            valA: compareItemA.mode.toUpperCase(),
+            valB: compareItemB.mode.toUpperCase(),
+            differs: compareItemA.mode !== compareItemB.mode,
+            delta: null,
+          },
+        ]
+      : [];
+
   return (
     <div className="flex-1 flex overflow-hidden select-none bg-background">
       {/* 1. Main Gallery Grid Area */}
       <div className="flex-1 flex flex-col overflow-hidden">
-        {/* Gallery Toolbar: Title, Search, and Mode Filter */}
-        <div className="p-6 border-b border-border-subtle bg-surface flex flex-col md:flex-row md:items-center justify-between gap-4 shrink-0">
+        {/* Gallery Toolbar: Title, Search, Compare Toggle, and Mode Filter */}
+        <div className="p-6 border-b border-border-subtle bg-surface flex flex-col xl:flex-row xl:items-center justify-between gap-4 shrink-0">
           <div>
             <h2 className="text-lg font-semibold text-text-primary tracking-tight flex items-center gap-2">
               Studio Gallery & History
@@ -158,9 +344,9 @@ export const GalleryView: React.FC = () => {
             </p>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
             {/* Search Input */}
-            <div className="relative w-56 md:w-64">
+            <div className="relative w-52 md:w-60">
               <Search className="w-3.5 h-3.5 absolute left-3 top-3 text-text-dim" />
               <input
                 type="text"
@@ -203,12 +389,377 @@ export const GalleryView: React.FC = () => {
                 </button>
               ))}
             </div>
+
+            {/* Compare (Select 2) Toggle Button */}
+            <button
+              type="button"
+              onClick={toggleCompareMode}
+              className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors flex items-center gap-1.5 ${
+                compareMode
+                  ? 'bg-accent/15 border-accent text-accent font-semibold'
+                  : 'bg-surface-elevated border-border-subtle text-text-muted hover:text-text-primary'
+              }`}
+              title="Select up to 2 completed renders for side-by-side comparison"
+            >
+              <Columns2 className="w-3.5 h-3.5" />
+              <span>
+                {compareMode ? `Compare (${compareItems.length}/2)` : 'Compare (Select 2)'}
+              </span>
+            </button>
+
+            {compareMode && compareItems.length === 2 && !comparePanelOpen && (
+              <button
+                type="button"
+                onClick={() => setComparePanelOpen(true)}
+                className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-accent text-background hover:bg-accent-hover transition-colors shadow-sm"
+              >
+                Open Side-by-Side
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={handleRefreshAll}
+              className="p-2 rounded-lg bg-surface-elevated border border-border-subtle text-text-muted hover:text-accent transition-colors"
+              title="Refresh gallery and analytics"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loading || analyticsLoading ? 'animate-spin' : ''}`} />
+            </button>
           </div>
         </div>
 
-        {/* Image Grid Container */}
+        {/* Studio Analytics Strip (Collapsible) */}
+        <div className="border-b border-border-subtle bg-surface/60 px-6 py-2.5 shrink-0">
+          <div className="flex items-center justify-between">
+            <button
+              type="button"
+              onClick={() => setAnalyticsExpanded((prev) => !prev)}
+              className="flex items-center gap-2 text-xs font-medium text-text-muted hover:text-text-primary transition-colors"
+            >
+              <BarChart3 className="w-3.5 h-3.5 text-accent" />
+              <span className="uppercase tracking-wider text-[11px] font-semibold">Studio Analytics</span>
+              {!analyticsExpanded && analytics && (
+                <span className="font-mono text-[11px] text-text-dim ml-2">
+                  {analytics.total_generations} renders · {analytics.success_rate_pct.toFixed(1)}% success ·{' '}
+                  {formatDuration(analytics.avg_duration_ms)} avg
+                </span>
+              )}
+              {analyticsExpanded ? (
+                <ChevronUp className="w-3.5 h-3.5 text-text-dim" />
+              ) : (
+                <ChevronDown className="w-3.5 h-3.5 text-text-dim" />
+              )}
+            </button>
+
+            {compareMode && (
+              <div className="flex items-center gap-2 text-[11px] font-mono text-accent">
+                <span>
+                  {compareItems.length === 0
+                    ? 'Select 2 completed images to compare'
+                    : compareItems.length === 1
+                    ? '1 selected — select 1 more completed image'
+                    : '2 selected'}
+                </span>
+                {compareItems.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCompareItems([]);
+                      setComparePanelOpen(false);
+                    }}
+                    className="text-text-dim hover:text-text-primary underline"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+
+          {analyticsExpanded && (
+            <div className="mt-2.5">
+              {analytics ? (
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                  <div className="p-2.5 rounded-xl bg-surface-elevated border border-border-subtle">
+                    <span className="text-[10px] uppercase tracking-wider text-text-dim block">
+                      Total Renders
+                    </span>
+                    <div className="flex items-baseline justify-between mt-0.5">
+                      <span className="text-base font-mono font-semibold text-text-primary">
+                        {analytics.total_generations}
+                      </span>
+                      <span className="text-[10px] font-mono text-text-muted">
+                        {analytics.completed_count} ok · {analytics.failed_count} err
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="p-2.5 rounded-xl bg-surface-elevated border border-border-subtle">
+                    <span className="text-[10px] uppercase tracking-wider text-text-dim block">
+                      Success Rate
+                    </span>
+                    <div className="flex items-baseline justify-between mt-0.5">
+                      <span
+                        className={`text-base font-mono font-semibold ${
+                          analytics.success_rate_pct >= 80 ? 'text-status-success' : 'text-accent'
+                        }`}
+                      >
+                        {analytics.success_rate_pct.toFixed(1)}%
+                      </span>
+                      <span className="text-[10px] font-mono text-text-muted">
+                        ~{analytics.avg_steps.toFixed(0)} avg steps
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="p-2.5 rounded-xl bg-surface-elevated border border-border-subtle">
+                    <span className="text-[10px] uppercase tracking-wider text-text-dim block">
+                      Avg Render Time
+                    </span>
+                    <div className="flex items-baseline justify-between mt-0.5">
+                      <span className="text-base font-mono font-semibold text-text-primary">
+                        {formatDuration(analytics.avg_duration_ms)}
+                      </span>
+                      <span className="text-[10px] font-mono text-text-muted truncate ml-2">
+                        t2i {analytics.mode_breakdown.txt2img} · i2i {analytics.mode_breakdown.img2img}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="p-2.5 rounded-xl bg-surface-elevated border border-border-subtle">
+                    <span className="text-[10px] uppercase tracking-wider text-text-dim block">
+                      Top Model / Sampler
+                    </span>
+                    <div className="mt-0.5 flex items-center justify-between gap-2">
+                      <span
+                        className="text-xs font-mono font-semibold text-text-primary truncate"
+                        title={analytics.top_model || 'None'}
+                      >
+                        {analytics.top_model ? analytics.top_model.replace('.safetensors', '') : 'None'}
+                      </span>
+                      <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-surface border border-border-subtle text-accent shrink-0">
+                        {analytics.top_sampler || 'None'}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div className="py-1.5 text-[11px] font-mono text-text-dim">
+                  {analyticsLoading
+                    ? 'Loading studio analytics...'
+                    : 'Studio analytics summary unavailable (offline or not yet populated).'}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Main Body: Side-by-Side Comparison Panel OR Image Grid */}
         <div className="flex-1 p-6 overflow-y-auto">
-          {loading ? (
+          {comparePanelOpen && compareItemA && compareItemB ? (
+            <div className="space-y-5 max-w-6xl mx-auto">
+              {/* Comparison Panel Header */}
+              <div className="flex flex-wrap items-center justify-between gap-3 p-4 rounded-xl bg-surface border border-border-subtle">
+                <div className="flex items-center gap-2.5">
+                  <Columns2 className="w-4 h-4 text-accent" />
+                  <div>
+                    <h3 className="text-sm font-semibold text-text-primary">
+                      Side-by-Side Parameter & Visual Comparison
+                    </h3>
+                    <p className="text-[11px] text-text-muted">
+                      {comparisonRows.filter((r) => r.differs).length} differing parameters highlighted between Render A and Render B
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setCompareItems([compareItemB, compareItemA])}
+                    className="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-surface-elevated border border-border-subtle text-text-muted hover:text-text-primary flex items-center gap-1.5 transition-colors"
+                  >
+                    <ArrowLeftRight className="w-3.5 h-3.5" />
+                    <span>Swap A ↔ B</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setComparePanelOpen(false)}
+                    className="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-surface-elevated border border-border-subtle text-text-muted hover:text-text-primary transition-colors"
+                  >
+                    Change Selection
+                  </button>
+                  <button
+                    type="button"
+                    onClick={toggleCompareMode}
+                    className="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-surface-elevated border border-border-subtle text-text-dim hover:text-status-error transition-colors"
+                  >
+                    Exit Compare
+                  </button>
+                </div>
+              </div>
+
+              {/* Dual Image Cards */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {[
+                  { label: 'A', item: compareItemA },
+                  { label: 'B', item: compareItemB },
+                ].map(({ label, item }) => (
+                  <div
+                    key={`${label}-${item.id}`}
+                    className="rounded-xl bg-surface border border-border-subtle overflow-hidden flex flex-col"
+                  >
+                    <div className="px-4 py-2.5 border-b border-border-subtle bg-surface-elevated/40 flex items-center justify-between text-xs">
+                      <div className="flex items-center gap-2">
+                        <span className="w-5 h-5 rounded-md bg-accent text-background font-mono font-bold flex items-center justify-center text-[11px]">
+                          {label}
+                        </span>
+                        <span className="font-mono text-text-primary">{item.id.slice(0, 8)}</span>
+                        <span className="text-[10px] uppercase font-mono text-text-dim px-1.5 py-0.5 rounded bg-surface border border-border-subtle">
+                          {item.mode}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-2 font-mono text-[11px] text-text-muted">
+                        <span>{formatDuration(item.duration_ms)}</span>
+                        <button
+                          type="button"
+                          onClick={() => reuseSettings(item)}
+                          className="text-accent hover:underline flex items-center gap-1 font-sans text-[11px]"
+                          title="Load these settings into studio form"
+                        >
+                          <RotateCcw className="w-3 h-3" />
+                          Load
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="bg-background flex items-center justify-center p-3 min-h-[260px]">
+                      {item.image_url && (
+                        <img
+                          src={item.image_url}
+                          alt={`Render ${label}: ${item.prompt}`}
+                          className="max-h-80 w-full object-contain rounded-lg"
+                        />
+                      )}
+                    </div>
+
+                    <div className="p-3 border-t border-border-subtle bg-surface-elevated/30 text-[11px] text-text-muted line-clamp-2 select-text">
+                      {item.prompt}
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              {/* Parameter Differences Matrix */}
+              <div className="rounded-xl bg-surface border border-border-subtle overflow-hidden">
+                <div className="px-4 py-3 border-b border-border-subtle bg-surface-elevated/40 flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <Sliders className="w-3.5 h-3.5 text-accent" />
+                    <span className="text-xs font-semibold uppercase tracking-wider text-text-muted">
+                      Parameter Diff Matrix
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setDiffsOnly((prev) => !prev)}
+                    className={`px-2.5 py-1 rounded text-[11px] font-mono border transition-colors ${
+                      diffsOnly
+                        ? 'bg-accent/15 border-accent text-accent font-semibold'
+                        : 'bg-surface border-border-subtle text-text-muted hover:text-text-primary'
+                    }`}
+                  >
+                    {diffsOnly ? 'Showing Diffs Only' : 'Show Diffs Only'}
+                  </button>
+                </div>
+
+                <div className="divide-y divide-border-subtle">
+                  <div className="grid grid-cols-12 px-4 py-2 text-[10px] font-mono uppercase text-text-dim bg-surface-elevated/20">
+                    <div className="col-span-3">Parameter</div>
+                    <div className="col-span-4">Render A</div>
+                    <div className="col-span-4">Render B</div>
+                    <div className="col-span-1 text-right">Status</div>
+                  </div>
+
+                  {comparisonRows
+                    .filter((row) => !diffsOnly || row.differs)
+                    .map((row) => (
+                      <div
+                        key={row.label}
+                        className={`grid grid-cols-12 px-4 py-2.5 text-xs items-center ${
+                          row.differs ? 'bg-accent/10' : ''
+                        }`}
+                      >
+                        <div className="col-span-3 font-medium text-text-muted flex items-center gap-1.5">
+                          <span>{row.label}</span>
+                          {row.delta && (
+                            <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-accent/20 text-accent font-semibold">
+                              {row.delta}
+                            </span>
+                          )}
+                        </div>
+                        <div
+                          className={`col-span-4 font-mono text-[11px] pr-2 break-words ${
+                            row.differs ? 'text-text-primary font-semibold' : 'text-text-muted'
+                          }`}
+                        >
+                          {row.valA}
+                        </div>
+                        <div
+                          className={`col-span-4 font-mono text-[11px] pr-2 break-words ${
+                            row.differs ? 'text-accent font-semibold' : 'text-text-muted'
+                          }`}
+                        >
+                          {row.valB}
+                        </div>
+                        <div className="col-span-1 text-right">
+                          <span
+                            className={`text-[9px] font-mono uppercase px-1.5 py-0.5 rounded border ${
+                              row.differs
+                                ? 'bg-accent/20 text-accent border-accent/40 font-bold'
+                                : 'bg-surface-elevated text-text-dim border-border-subtle'
+                            }`}
+                          >
+                            {row.differs ? 'DIFF' : 'MATCH'}
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+
+                  {diffsOnly && comparisonRows.every((r) => !r.differs) && (
+                    <div className="px-4 py-6 text-center text-xs text-text-dim font-mono">
+                      All compared parameters match identically between Render A and Render B.
+                    </div>
+                  )}
+
+                  {compareItemA.prompt !== compareItemB.prompt && (
+                    <div className="p-4 bg-accent/10 space-y-2">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[11px] font-semibold text-accent uppercase tracking-wider">
+                          Prompt Difference
+                        </span>
+                        <span className="text-[9px] font-mono uppercase px-1.5 py-0.5 rounded bg-accent/20 text-accent border border-accent/40 font-bold">
+                          DIFF
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-[11px]">
+                        <div className="p-2.5 rounded-lg bg-surface border border-border-subtle text-text-primary select-text">
+                          <span className="text-[9px] font-mono uppercase text-text-dim block mb-1">
+                            Prompt A
+                          </span>
+                          {compareItemA.prompt}
+                        </div>
+                        <div className="p-2.5 rounded-lg bg-surface border border-accent/30 text-text-primary select-text">
+                          <span className="text-[9px] font-mono uppercase text-accent block mb-1">
+                            Prompt B
+                          </span>
+                          {compareItemB.prompt}
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          ) : loading ? (
             <div className="text-center py-24 text-text-dim text-xs flex flex-col items-center gap-2">
               <div className="w-5 h-5 border-2 border-accent border-t-transparent rounded-full animate-spin" />
               <span>Querying local generation archives...</span>
@@ -251,14 +802,27 @@ export const GalleryView: React.FC = () => {
             <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-4">
               {generations.map((gen) => {
                 const isSelected = selected?.id === gen.id;
+                const compareIndex = compareItems.findIndex((item) => item.id === gen.id);
+                const isCompared = compareIndex !== -1;
+                const isComparable = gen.status === 'completed' && Boolean(gen.image_url);
+
                 return (
                   <div
                     key={gen.id}
-                    onClick={() => setSelected(gen)}
-                    className={`group relative rounded-xl overflow-hidden border cursor-pointer transition-all aspect-square bg-surface-elevated shadow-sm ${
-                      isSelected
-                        ? 'border-accent shadow-lg shadow-accent/15 ring-2 ring-accent'
-                        : 'border-border-subtle hover:border-border-strong hover:shadow-md'
+                    onClick={() => handleCardClick(gen)}
+                    title={
+                      compareMode && !isComparable
+                        ? 'Only completed renders with images can be compared'
+                        : undefined
+                    }
+                    className={`group relative rounded-xl overflow-hidden border transition-all aspect-square bg-surface-elevated shadow-sm ${
+                      compareMode && !isComparable
+                        ? 'opacity-45 cursor-not-allowed border-border-subtle'
+                        : isCompared
+                        ? 'cursor-pointer border-accent shadow-lg shadow-accent/20 ring-2 ring-accent'
+                        : isSelected && !compareMode
+                        ? 'cursor-pointer border-accent shadow-lg shadow-accent/15 ring-2 ring-accent'
+                        : 'cursor-pointer border-border-subtle hover:border-border-strong hover:shadow-md'
                     }`}
                   >
                     {gen.image_url ? (
@@ -300,6 +864,19 @@ export const GalleryView: React.FC = () => {
                       {gen.status === 'completed' ? gen.mode : gen.status}
                     </div>
 
+                    {/* Compare Selection Badge */}
+                    {compareMode && isComparable && (
+                      <div
+                        className={`absolute top-2 right-2 w-6 h-6 rounded-md font-mono text-xs font-bold flex items-center justify-center border transition-all ${
+                          isCompared
+                            ? 'bg-accent text-background border-accent shadow-md'
+                            : 'bg-background/80 text-text-muted border-border-subtle group-hover:border-accent'
+                        }`}
+                      >
+                        {isCompared ? (compareIndex === 0 ? 'A' : 'B') : '+'}
+                      </div>
+                    )}
+
                     {/* Hover detail overlay */}
                     <div className="absolute inset-0 bg-gradient-to-t from-background/90 via-background/20 to-transparent opacity-0 group-hover:opacity-100 transition-opacity p-3 flex flex-col justify-end">
                       <p className="text-[11px] text-text-primary line-clamp-2 font-medium">
@@ -318,8 +895,8 @@ export const GalleryView: React.FC = () => {
         </div>
       </div>
 
-      {/* 2. Selected Item Inspector Drawer (Persistent on right) */}
-      {selected && (
+      {/* 2. Selected Item Inspector Drawer (Persistent on right when not in full comparison view) */}
+      {selected && !comparePanelOpen && (
         <aside className="w-96 bg-surface border-l border-border-subtle flex flex-col shrink-0 overflow-y-auto">
           {/* Top Inspector Bar */}
           <div className="p-4 border-b border-border-subtle flex items-center justify-between bg-surface-elevated/30">
