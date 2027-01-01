@@ -26,9 +26,26 @@ import {
   ChevronUp,
   Columns2,
   ArrowLeftRight,
+  Star,
+  CheckSquare,
+  Archive,
+  Maximize2,
 } from 'lucide-react';
 import { useStudioStore } from '../store/useStudioStore';
 import { GenerationResponse } from '../types';
+
+interface UpscaleResult {
+  generation_id: string;
+  image_url: string;
+  filename: string;
+  original_width: number;
+  original_height: number;
+  width: number;
+  height: number;
+  scale_factor: number;
+  method: string;
+  file_size_kb: number;
+}
 
 interface AnalyticsSummary {
   total_generations: number;
@@ -54,6 +71,7 @@ export const GalleryView: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
   const [modeFilter, setModeFilter] = useState<'all' | 'txt2img' | 'img2img' | 'inpaint' | 'controlnet'>('all');
+  const [favoritesOnly, setFavoritesOnly] = useState(false);
   const [copiedPrompt, setCopiedPrompt] = useState(false);
   const [copiedNegative, setCopiedNegative] = useState(false);
   const [copyPresetOpen, setCopyPresetOpen] = useState(false);
@@ -71,13 +89,28 @@ export const GalleryView: React.FC = () => {
   const [comparePanelOpen, setComparePanelOpen] = useState(false);
   const [diffsOnly, setDiffsOnly] = useState(false);
 
+  // Multi-Select & Batch ZIP Export state
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [exportingZip, setExportingZip] = useState(false);
+  const [zipExportError, setZipExportError] = useState<string | null>(null);
+
+  // Inspector 1-Click Upscale 2x state
+  const [upscalingId, setUpscalingId] = useState<string | null>(null);
+  const [upscaleResult, setUpscaleResult] = useState<UpscaleResult | null>(null);
+  const [upscaleError, setUpscaleError] = useState<string | null>(null);
+
   useEffect(() => {
     fetchGenerations();
-  }, [searchQuery, modeFilter]);
+  }, [searchQuery, modeFilter, favoritesOnly]);
 
   useEffect(() => {
     fetchAnalytics();
   }, []);
+
+  useEffect(() => {
+    setUpscaleError(null);
+  }, [selected?.id]);
 
   const fetchAnalytics = async () => {
     setAnalyticsLoading(true);
@@ -107,13 +140,17 @@ export const GalleryView: React.FC = () => {
       const params = new URLSearchParams({ limit: '60' });
       if (searchQuery.trim()) params.append('search', searchQuery.trim());
       if (modeFilter !== 'all') params.append('mode', modeFilter);
+      if (favoritesOnly) params.append('favorites_only', 'true');
 
       const res = await fetch(`/api/generations?${params.toString()}`);
       if (res.ok) {
         const data: GenerationResponse[] = await res.json();
         setGenerations(data);
+        setSelectedIds((prev) => prev.filter((id) => data.some((d) => d.id === id)));
         if (data.length > 0 && (!selected || !data.some((d) => d.id === selected.id))) {
           setSelected(data[0]);
+        } else if (data.length === 0) {
+          setSelected(null);
         }
       }
     } catch (err) {
@@ -178,6 +215,7 @@ export const GalleryView: React.FC = () => {
       const res = await fetch(`/api/generations/${gen.id}`, { method: 'DELETE' });
       if (res.ok) {
         setGenerations((prev) => prev.filter((g) => g.id !== gen.id));
+        setSelectedIds((prev) => prev.filter((id) => id !== gen.id));
         setCompareItems((prev) => {
           const next = prev.filter((item) => item.id !== gen.id);
           if (next.length < 2) setComparePanelOpen(false);
@@ -205,17 +243,164 @@ export const GalleryView: React.FC = () => {
     }
   };
 
+  const handleToggleFavorite = async (gen: GenerationResponse) => {
+    const previousFavorite = Boolean(gen.is_favorite);
+    const nextFavorite = !previousFavorite;
+
+    const applyFavoriteState = (fav: boolean) => {
+      setGenerations((prev) =>
+        prev.map((item) => (item.id === gen.id ? { ...item, is_favorite: fav } : item))
+      );
+      setSelected((prev) => (prev && prev.id === gen.id ? { ...prev, is_favorite: fav } : prev));
+      setCompareItems((prev) =>
+        prev.map((item) => (item.id === gen.id ? { ...item, is_favorite: fav } : item))
+      );
+    };
+
+    applyFavoriteState(nextFavorite);
+
+    try {
+      const res = await fetch(`/api/generations/${gen.id}/favorite`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ is_favorite: nextFavorite }),
+      });
+      if (res.ok) {
+        const data: { id: string; is_favorite: boolean } = await res.json();
+        applyFavoriteState(data.is_favorite);
+        if (favoritesOnly && !data.is_favorite) {
+          setGenerations((prev) => prev.filter((item) => item.id !== gen.id));
+        }
+      } else {
+        applyFavoriteState(previousFavorite);
+      }
+    } catch (err) {
+      console.error('Failed to toggle favorite:', err);
+      applyFavoriteState(previousFavorite);
+    }
+  };
+
   const toggleCompareMode = () => {
     if (compareMode) {
       setCompareMode(false);
       setCompareItems([]);
       setComparePanelOpen(false);
     } else {
+      setSelectMode(false);
+      setSelectedIds([]);
+      setZipExportError(null);
       setCompareMode(true);
     }
   };
 
+  const toggleSelectMode = () => {
+    if (selectMode) {
+      setSelectMode(false);
+      setSelectedIds([]);
+      setZipExportError(null);
+    } else {
+      setCompareMode(false);
+      setCompareItems([]);
+      setComparePanelOpen(false);
+      setZipExportError(null);
+      setSelectMode(true);
+    }
+  };
+
+  const completedGenerations = generations.filter(
+    (g) => g.status === 'completed' && Boolean(g.image_url)
+  );
+
+  const handleSelectAll = () => {
+    setZipExportError(null);
+    setSelectedIds(completedGenerations.slice(0, 50).map((g) => g.id));
+  };
+
+  const handleClearSelection = () => {
+    setSelectedIds([]);
+    setZipExportError(null);
+  };
+
+  const handleExportZip = async () => {
+    if (selectedIds.length === 0 || exportingZip) return;
+    setExportingZip(true);
+    setZipExportError(null);
+    try {
+      const res = await fetch('/api/generations/export-zip', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ generation_ids: selectedIds.slice(0, 50) }),
+      });
+      if (!res.ok) {
+        const detail = await res.json().catch(() => null);
+        throw new Error(detail?.detail || `ZIP export failed (${res.status})`);
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'forge_export.zip';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      console.error('Failed to export ZIP:', err);
+      setZipExportError(err instanceof Error ? err.message : 'Failed to export ZIP archive');
+    } finally {
+      setExportingZip(false);
+    }
+  };
+
+  const handleUpscale2x = async (gen: GenerationResponse) => {
+    if (gen.status !== 'completed' || !gen.image_url || upscalingId) return;
+    setUpscalingId(gen.id);
+    setUpscaleError(null);
+    try {
+      const res = await fetch('/api/postprocess/upscale', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          generation_id: gen.id,
+          scale_factor: 2.0,
+          method: 'lanczos_sharpen',
+        }),
+      });
+      if (!res.ok) {
+        const detail = await res.json().catch(() => null);
+        throw new Error(detail?.detail || `Upscale failed (${res.status})`);
+      }
+      const data: Omit<UpscaleResult, 'generation_id'> = await res.json();
+      setUpscaleResult({
+        generation_id: gen.id,
+        ...data,
+      });
+    } catch (err) {
+      console.error('Failed to upscale generation:', err);
+      setUpscaleError(err instanceof Error ? err.message : 'Failed to upscale image');
+    } finally {
+      setUpscalingId(null);
+    }
+  };
+
   const handleCardClick = (gen: GenerationResponse) => {
+    if (selectMode) {
+      if (gen.status !== 'completed' || !gen.image_url) {
+        return;
+      }
+      setSelected(gen);
+      setSelectedIds((prev) => {
+        if (prev.includes(gen.id)) {
+          return prev.filter((id) => id !== gen.id);
+        }
+        if (prev.length >= 50) {
+          return prev;
+        }
+        return [...prev, gen.id];
+      });
+      return;
+    }
+
     if (!compareMode) {
       setSelected(gen);
       return;
@@ -390,6 +575,38 @@ export const GalleryView: React.FC = () => {
               ))}
             </div>
 
+            {/* Favorites Filter Pill */}
+            <button
+              type="button"
+              onClick={() => setFavoritesOnly((prev) => !prev)}
+              aria-pressed={favoritesOnly}
+              className={`px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors flex items-center gap-1.5 ${
+                favoritesOnly
+                  ? 'bg-amber-400/15 border-amber-400/60 text-amber-300 font-semibold'
+                  : 'bg-surface-elevated border-border-subtle text-text-muted hover:text-text-primary'
+              }`}
+              title="Filter to starred favorite generations"
+            >
+              <Star className={`w-3.5 h-3.5 ${favoritesOnly ? 'fill-amber-400 text-amber-400' : ''}`} />
+              <span>Favorites</span>
+            </button>
+
+            {/* Multi-Select Mode Toggle Button */}
+            <button
+              type="button"
+              onClick={toggleSelectMode}
+              aria-pressed={selectMode}
+              className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors flex items-center gap-1.5 ${
+                selectMode
+                  ? 'bg-accent/15 border-accent text-accent font-semibold'
+                  : 'bg-surface-elevated border-border-subtle text-text-muted hover:text-text-primary'
+              }`}
+              title="Select multiple completed renders for batch ZIP export"
+            >
+              <CheckSquare className="w-3.5 h-3.5" />
+              <span>{selectMode ? `Select (${selectedIds.length})` : 'Select'}</span>
+            </button>
+
             {/* Compare (Select 2) Toggle Button */}
             <button
               type="button"
@@ -427,6 +644,59 @@ export const GalleryView: React.FC = () => {
             </button>
           </div>
         </div>
+
+        {/* Multi-Select & Batch ZIP Export Action Bar */}
+        {selectMode && (
+          <div className="border-b border-border-subtle bg-surface-elevated/80 px-6 py-2.5 shrink-0 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3 text-xs">
+              <span className="font-mono text-accent font-semibold">
+                {selectedIds.length} selected
+              </span>
+              <span className="text-text-dim text-[11px]">
+                Click completed renders to include in ZIP export (max 50)
+              </span>
+              {zipExportError && (
+                <span className="text-[11px] font-mono text-status-error">
+                  {zipExportError}
+                </span>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handleSelectAll}
+                disabled={completedGenerations.length === 0}
+                className="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-surface border border-border-subtle text-text-muted hover:text-text-primary disabled:opacity-40 transition-colors"
+              >
+                Select All
+              </button>
+              <button
+                type="button"
+                onClick={handleClearSelection}
+                disabled={selectedIds.length === 0}
+                className="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-surface border border-border-subtle text-text-muted hover:text-text-primary disabled:opacity-40 transition-colors"
+              >
+                Clear
+              </button>
+              <button
+                type="button"
+                onClick={handleExportZip}
+                disabled={selectedIds.length === 0 || exportingZip}
+                className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-accent text-background hover:bg-accent-hover disabled:opacity-40 transition-colors flex items-center gap-1.5 shadow-sm"
+              >
+                {exportingZip ? (
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Archive className="w-3.5 h-3.5" />
+                )}
+                <span>
+                  {exportingZip ? 'Exporting...' : `Export ZIP (${selectedIds.length})`}
+                </span>
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Studio Analytics Strip (Collapsible) */}
         <div className="border-b border-border-subtle bg-surface/60 px-6 py-2.5 shrink-0">
@@ -771,19 +1041,26 @@ export const GalleryView: React.FC = () => {
               </div>
               <div className="space-y-1">
                 <h3 className="text-sm font-semibold text-text-primary">
-                  {searchQuery ? 'No Matching Generations Found' : 'No Generations in Vault'}
+                  {searchQuery || modeFilter !== 'all' || favoritesOnly
+                    ? 'No Matching Generations Found'
+                    : 'No Generations in Vault'}
                 </h3>
                 <p className="text-xs text-text-muted leading-relaxed">
                   {searchQuery
                     ? `No prompt matches "${searchQuery}". Try clearing search filters.`
+                    : favoritesOnly
+                    ? 'No starred favorites match the current filters. Star renders in the gallery to bookmark them.'
+                    : modeFilter !== 'all'
+                    ? `No ${modeFilter} generations found. Try clearing filters.`
                     : 'Execute a generation in Forge Studio to persist outputs and reproduction recipes to SQLite.'}
                 </p>
               </div>
-              {searchQuery ? (
+              {searchQuery || modeFilter !== 'all' || favoritesOnly ? (
                 <button
                   onClick={() => {
                     setSearchQuery('');
                     setModeFilter('all');
+                    setFavoritesOnly(false);
                   }}
                   className="px-4 py-2 rounded-lg bg-surface-elevated hover:bg-surface-hover text-accent border border-border-subtle text-xs font-medium"
                 >
@@ -804,23 +1081,27 @@ export const GalleryView: React.FC = () => {
                 const isSelected = selected?.id === gen.id;
                 const compareIndex = compareItems.findIndex((item) => item.id === gen.id);
                 const isCompared = compareIndex !== -1;
+                const isBatchSelected = selectedIds.includes(gen.id);
                 const isComparable = gen.status === 'completed' && Boolean(gen.image_url);
+                const isSelectionRestricted = (compareMode || selectMode) && !isComparable;
 
                 return (
                   <div
                     key={gen.id}
                     onClick={() => handleCardClick(gen)}
                     title={
-                      compareMode && !isComparable
-                        ? 'Only completed renders with images can be compared'
+                      isSelectionRestricted
+                        ? compareMode
+                          ? 'Only completed renders with images can be compared'
+                          : 'Only completed renders with images can be selected for ZIP export'
                         : undefined
                     }
                     className={`group relative rounded-xl overflow-hidden border transition-all aspect-square bg-surface-elevated shadow-sm ${
-                      compareMode && !isComparable
+                      isSelectionRestricted
                         ? 'opacity-45 cursor-not-allowed border-border-subtle'
-                        : isCompared
+                        : isCompared || isBatchSelected
                         ? 'cursor-pointer border-accent shadow-lg shadow-accent/20 ring-2 ring-accent'
-                        : isSelected && !compareMode
+                        : isSelected && !compareMode && !selectMode
                         ? 'cursor-pointer border-accent shadow-lg shadow-accent/15 ring-2 ring-accent'
                         : 'cursor-pointer border-border-subtle hover:border-border-strong hover:shadow-md'
                     }`}
@@ -849,25 +1130,57 @@ export const GalleryView: React.FC = () => {
                       </div>
                     )}
 
-                    {/* Status / Mode tag pill */}
-                    <div
-                      className={`absolute top-2 left-2 px-1.5 py-0.5 rounded text-[9px] font-mono backdrop-blur-sm border uppercase ${
-                        gen.status === 'completed'
-                          ? 'bg-background/80 text-text-muted border-border-subtle/60'
-                          : gen.status === 'failed'
-                          ? 'bg-status-error/90 text-background border-status-error font-bold'
-                          : gen.status === 'cancelled'
-                          ? 'bg-background/80 text-text-dim border-border-subtle'
-                          : 'bg-accent text-background border-accent font-bold animate-pulse'
-                      }`}
-                    >
-                      {gen.status === 'completed' ? gen.mode : gen.status}
+                    {/* Top-left Favorite Star Toggle & Status / Mode tag pill */}
+                    <div className="absolute top-2 left-2 z-20 flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleToggleFavorite(gen);
+                        }}
+                        aria-label={gen.is_favorite ? 'Remove from favorites' : 'Bookmark as favorite'}
+                        title={gen.is_favorite ? 'Remove from favorites' : 'Star as favorite'}
+                        className={`w-6 h-6 rounded-md flex items-center justify-center border backdrop-blur-sm transition-all ${
+                          gen.is_favorite
+                            ? 'bg-amber-400/20 border-amber-400/70 text-amber-400 opacity-100 shadow-sm'
+                            : 'bg-background/80 border-border-subtle/60 text-text-muted hover:text-amber-300 hover:border-amber-400/50 opacity-0 group-hover:opacity-100'
+                        }`}
+                      >
+                        <Star className={`w-3.5 h-3.5 ${gen.is_favorite ? 'fill-amber-400 text-amber-400' : ''}`} />
+                      </button>
+
+                      <div
+                        className={`px-1.5 py-0.5 rounded text-[9px] font-mono backdrop-blur-sm border uppercase ${
+                          gen.status === 'completed'
+                            ? 'bg-background/80 text-text-muted border-border-subtle/60'
+                            : gen.status === 'failed'
+                            ? 'bg-status-error/90 text-background border-status-error font-bold'
+                            : gen.status === 'cancelled'
+                            ? 'bg-background/80 text-text-dim border-border-subtle'
+                            : 'bg-accent text-background border-accent font-bold animate-pulse'
+                        }`}
+                      >
+                        {gen.status === 'completed' ? gen.mode : gen.status}
+                      </div>
                     </div>
+
+                    {/* Multi-Select Checkbox Badge */}
+                    {selectMode && isComparable && (
+                      <div
+                        className={`absolute top-2 right-2 z-20 w-6 h-6 rounded-md flex items-center justify-center border transition-all ${
+                          isBatchSelected
+                            ? 'bg-accent text-background border-accent shadow-md'
+                            : 'bg-background/80 text-text-muted border-border-subtle group-hover:border-accent'
+                        }`}
+                      >
+                        {isBatchSelected && <Check className="w-3.5 h-3.5 stroke-[2.5]" />}
+                      </div>
+                    )}
 
                     {/* Compare Selection Badge */}
                     {compareMode && isComparable && (
                       <div
-                        className={`absolute top-2 right-2 w-6 h-6 rounded-md font-mono text-xs font-bold flex items-center justify-center border transition-all ${
+                        className={`absolute top-2 right-2 z-20 w-6 h-6 rounded-md font-mono text-xs font-bold flex items-center justify-center border transition-all ${
                           isCompared
                             ? 'bg-accent text-background border-accent shadow-md'
                             : 'bg-background/80 text-text-muted border-border-subtle group-hover:border-accent'
@@ -878,7 +1191,7 @@ export const GalleryView: React.FC = () => {
                     )}
 
                     {/* Hover detail overlay */}
-                    <div className="absolute inset-0 bg-gradient-to-t from-background/90 via-background/20 to-transparent opacity-0 group-hover:opacity-100 transition-opacity p-3 flex flex-col justify-end">
+                    <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-background/90 via-background/20 to-transparent opacity-0 group-hover:opacity-100 transition-opacity p-3 flex flex-col justify-end">
                       <p className="text-[11px] text-text-primary line-clamp-2 font-medium">
                         {gen.prompt}
                       </p>
@@ -904,6 +1217,19 @@ export const GalleryView: React.FC = () => {
               Metadata & Parameters
             </span>
             <div className="flex items-center space-x-1.5">
+              <button
+                type="button"
+                onClick={() => handleToggleFavorite(selected)}
+                aria-label={selected.is_favorite ? 'Remove from favorites' : 'Bookmark as favorite'}
+                className={`p-1.5 rounded-lg border transition-colors ${
+                  selected.is_favorite
+                    ? 'bg-amber-400/15 border-amber-400/60 text-amber-400'
+                    : 'bg-surface-elevated border-border-subtle text-text-muted hover:text-amber-300'
+                }`}
+                title={selected.is_favorite ? 'Remove from favorites' : 'Bookmark as favorite'}
+              >
+                <Star className={`w-3.5 h-3.5 ${selected.is_favorite ? 'fill-amber-400 text-amber-400' : ''}`} />
+              </button>
               <button
                 onClick={() => reuseSettings(selected)}
                 className="p-1.5 rounded-lg bg-surface-elevated border border-border-subtle text-text-muted hover:text-text-primary transition-colors"
@@ -1247,6 +1573,53 @@ export const GalleryView: React.FC = () => {
                   <ArrowRightCircle className="w-3.5 h-3.5" />
                   <span>Send to Image-to-Image Canvas</span>
                 </button>
+              )}
+
+              {selected.status === 'completed' && selected.image_url && (
+                <button
+                  type="button"
+                  onClick={() => handleUpscale2x(selected)}
+                  disabled={upscalingId === selected.id}
+                  className="w-full py-2 px-4 rounded-xl font-medium text-xs bg-surface-elevated hover:bg-surface text-text-primary border border-border-subtle transition-colors flex items-center justify-center space-x-2 disabled:opacity-50"
+                  title="Upscale image 2x using Lanczos + Sharpen"
+                >
+                  {upscalingId === selected.id ? (
+                    <RefreshCw className="w-3.5 h-3.5 text-accent animate-spin" />
+                  ) : (
+                    <Maximize2 className="w-3.5 h-3.5 text-accent" />
+                  )}
+                  <span>{upscalingId === selected.id ? 'Upscaling 2x...' : 'Upscale 2x'}</span>
+                </button>
+              )}
+
+              {upscaleError && (
+                <div className="p-2.5 rounded-xl bg-status-error/10 border border-status-error/30 text-[11px] font-mono text-status-error">
+                  {upscaleError}
+                </div>
+              )}
+
+              {upscaleResult && upscaleResult.generation_id === selected.id && (
+                <div className="p-3 rounded-xl bg-surface-elevated border border-accent/40 flex items-center justify-between gap-2">
+                  <div className="space-y-0.5 min-w-0">
+                    <div className="text-[10px] font-semibold uppercase tracking-wider text-accent">
+                      Upscaled 2x Ready
+                    </div>
+                    <div className="text-xs font-mono text-text-primary">
+                      {upscaleResult.width} × {upscaleResult.height}
+                      <span className="text-text-dim ml-1.5 text-[10px]">
+                        ({upscaleResult.file_size_kb.toFixed(1)} KB)
+                      </span>
+                    </div>
+                  </div>
+                  <a
+                    href={upscaleResult.image_url}
+                    download={upscaleResult.filename || `forge_${selected.id.slice(0, 8)}_2x.png`}
+                    className="px-2.5 py-1.5 rounded-lg bg-accent text-background hover:bg-accent-hover text-[11px] font-semibold flex items-center gap-1 shrink-0 transition-colors"
+                  >
+                    <Download className="w-3 h-3" />
+                    <span>Download</span>
+                  </a>
+                </div>
               )}
             </div>
 

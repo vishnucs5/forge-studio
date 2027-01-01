@@ -64,6 +64,7 @@ async def init_db() -> None:
                 ("gpu_telemetry_snapshot_json", "TEXT"),
                 ("workflow_graph_hash", "VARCHAR(64)"),
                 ("asset_hashes_json", "TEXT"),
+                ("is_favorite", "BOOLEAN DEFAULT 0"),
             ]:
                 try:
                     await conn.execute(text(f"ALTER TABLE generations ADD COLUMN {col} {col_type};"))

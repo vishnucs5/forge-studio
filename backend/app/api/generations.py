@@ -1,13 +1,16 @@
 import asyncio
 import hashlib
+import io
 import json
 import re
 import time
 import uuid
+import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
-from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, UploadFile, status
+from fastapi import APIRouter, BackgroundTasks, Body, Depends, File, HTTPException, UploadFile, status
+from fastapi.responses import StreamingResponse
 from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -16,6 +19,9 @@ from app.config import settings
 from app.database import async_session_maker, get_db
 from app.models.generation import GenerationRecord
 from app.schemas.generation import (
+    ExportZipRequest,
+    FavoriteResponse,
+    FavoriteUpdateRequest,
     GenerationProgressUpdate,
     GenerationRequest,
     GenerationResponse,
@@ -92,6 +98,7 @@ def record_to_response(rec: GenerationRecord) -> GenerationResponse:
         duration_ms=rec.duration_ms,
         error_message=rec.error_message,
         comfy_prompt_id=rec.comfy_prompt_id,
+        is_favorite=bool(getattr(rec, "is_favorite", False)),
     )
 
 
@@ -463,6 +470,7 @@ async def list_generations(
     offset: int = 0,
     search: str | None = None,
     mode: str | None = None,
+    favorites_only: bool = False,
     db: AsyncSession = Depends(get_db)
 ):
     query = select(GenerationRecord).order_by(desc(GenerationRecord.created_at))
@@ -470,6 +478,8 @@ async def list_generations(
         query = query.where(GenerationRecord.prompt.ilike(f"%{search}%"))
     if mode and mode != "all":
         query = query.where(GenerationRecord.mode == mode)
+    if favorites_only:
+        query = query.where(GenerationRecord.is_favorite.is_(True))
     query = query.offset(offset).limit(limit)
 
     result = await db.execute(query)
@@ -504,6 +514,98 @@ async def clear_queue(db: AsyncSession = Depends(get_db)):
         await db.delete(rec)
     await db.commit()
     return {"status": "cleared", "count": count}
+
+
+@router.post("/export-zip")
+async def export_generations_zip(
+    payload: ExportZipRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    """Bundle completed generation PNG images and a manifest.json into a ZIP download."""
+    ordered_ids = list(dict.fromkeys(payload.generation_ids))
+    result = await db.execute(
+        select(GenerationRecord).where(GenerationRecord.id.in_(ordered_ids))
+    )
+    records_by_id = {rec.id: rec for rec in result.scalars().all()}
+
+    zip_buffer = io.BytesIO()
+    manifest_items: list[dict[str, Any]] = []
+    seen_filenames: set[str] = set()
+
+    with zipfile.ZipFile(zip_buffer, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for gen_id in ordered_ids:
+            rec = records_by_id.get(gen_id)
+            if not rec or not rec.image_path:
+                continue
+            img_path = Path(rec.image_path)
+            if not img_path.is_file():
+                continue
+
+            arcname = img_path.name
+            if arcname in seen_filenames:
+                arcname = f"{rec.id[:8]}_{arcname}"
+            seen_filenames.add(arcname)
+
+            zf.write(img_path, arcname=arcname)
+            manifest_items.append(
+                {
+                    "id": rec.id,
+                    "filename": arcname,
+                    "prompt": rec.prompt,
+                    "negative_prompt": rec.negative_prompt,
+                    "seed": rec.seed,
+                    "model": rec.model,
+                    "steps": rec.steps,
+                    "cfg_scale": rec.cfg_scale,
+                    "sampler": rec.sampler,
+                    "dimensions": f"{rec.width}x{rec.height}",
+                    "width": rec.width,
+                    "height": rec.height,
+                    "created_at": rec.created_at.isoformat() if rec.created_at else None,
+                }
+            )
+
+        if not manifest_items:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="No valid generated images found for export.",
+            )
+
+        manifest_payload = {
+            "exported_at": datetime.now(timezone.utc).isoformat(),
+            "count": len(manifest_items),
+            "items": manifest_items,
+        }
+        zf.writestr("manifest.json", json.dumps(manifest_payload, indent=2))
+
+    zip_buffer.seek(0)
+    return StreamingResponse(
+        iter([zip_buffer.getvalue()]),
+        media_type="application/zip",
+        headers={"Content-Disposition": 'attachment; filename="forge_export.zip"'},
+    )
+
+
+@router.patch("/{job_id}/favorite", response_model=FavoriteResponse)
+async def toggle_favorite(
+    job_id: str,
+    payload: FavoriteUpdateRequest | None = Body(default=None),
+    db: AsyncSession = Depends(get_db),
+):
+    """Toggle or explicitly set the favorite bookmark status on a generation record."""
+    result = await db.execute(select(GenerationRecord).where(GenerationRecord.id == job_id))
+    rec = result.scalar_one_or_none()
+    if not rec:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Generation not found.")
+
+    if payload is None or payload.is_favorite is None:
+        rec.is_favorite = not bool(rec.is_favorite)
+    else:
+        rec.is_favorite = payload.is_favorite
+
+    await db.commit()
+    await db.refresh(rec)
+    return FavoriteResponse(id=rec.id, is_favorite=bool(rec.is_favorite))
 
 
 @router.get("/{id}", response_model=GenerationResponse)

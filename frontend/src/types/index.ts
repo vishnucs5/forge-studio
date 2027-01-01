@@ -77,6 +77,7 @@ export interface GenerationResponse {
   duration_ms?: number | null;
   error_message?: string | null;
   comfy_prompt_id?: string | null;
+  is_favorite?: boolean;
 }
 
 export interface ControlNetModelInfo {

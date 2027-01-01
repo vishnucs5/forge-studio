@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
-import { Bot, Cpu, Sliders, Image as ImageIcon, Keyboard, Radio, Wrench, Shield, Activity, ChevronDown } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Bot, Cpu, Sliders, Image as ImageIcon, Keyboard, Shield, ChevronDown, Wand2, Check } from 'lucide-react';
 import { useStudioStore } from '../store/useStudioStore';
 import { AppMode } from '../types';
+import { PostProcessModal } from './PostProcessModal';
 
 export const Header: React.FC = () => {
   const {
@@ -22,6 +23,14 @@ export const Header: React.FC = () => {
   } = useStudioStore();
 
   const [policyDropdownOpen, setPolicyDropdownOpen] = useState(false);
+  const [postProcessOpen, setPostProcessOpen] = useState(false);
+  const [appliedNotice, setAppliedNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!appliedNotice) return;
+    const timer = window.setTimeout(() => setAppliedNotice(null), 3000);
+    return () => window.clearTimeout(timer);
+  }, [appliedNotice]);
 
   const modes: { id: AppMode; label: string; comingSoon?: boolean }[] = [
     { id: 'txt2img', label: 'Text to Image' },
@@ -113,6 +122,7 @@ export const Header: React.FC = () => {
     : 0;
 
   return (
+    <>
     <header className="h-16 px-4 md:px-6 bg-surface border-b border-border-subtle flex items-center justify-between shrink-0">
       <div className="flex items-center space-x-3">
         {/* Mode Navigation Tabs */}
@@ -260,6 +270,23 @@ export const Header: React.FC = () => {
           )}
         </div>
 
+        {/* PNG Info / Upscale Studio Trigger */}
+        <button
+          type="button"
+          onClick={() => setPostProcessOpen((prev) => !prev)}
+          aria-label="Open PNG Info and Upscale Studio"
+          aria-expanded={postProcessOpen}
+          title="PNG Info / Upscale Studio"
+          className={`flex items-center space-x-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+            postProcessOpen
+              ? 'bg-accent/20 text-accent border-accent/40'
+              : 'bg-surface-elevated hover:bg-surface border-border-subtle text-text-muted hover:text-text-primary'
+          }`}
+        >
+          <Wand2 className="w-3.5 h-3.5 text-accent shrink-0" />
+          <span className="hidden md:inline">PNG Info / Upscale</span>
+        </button>
+
         {/* Keyboard Shortcuts Reference Trigger */}
         <button
           onClick={() => setShortcutsModalOpen(true)}
@@ -286,5 +313,23 @@ export const Header: React.FC = () => {
         </button>
       </div>
     </header>
+
+    <PostProcessModal
+      isOpen={postProcessOpen}
+      onClose={() => setPostProcessOpen(false)}
+      onParametersApplied={(summary) => setAppliedNotice(summary)}
+    />
+
+    {appliedNotice && (
+      <div
+        role="status"
+        aria-live="polite"
+        className="fixed bottom-5 right-5 z-50 px-3.5 py-2 rounded-xl bg-surface-elevated border border-status-success/40 text-xs font-mono text-status-success shadow-2xl flex items-center gap-2"
+      >
+        <Check className="w-3.5 h-3.5 shrink-0" />
+        <span>{appliedNotice}</span>
+      </div>
+    )}
+    </>
   );
 };

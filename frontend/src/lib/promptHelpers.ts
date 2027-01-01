@@ -16,6 +16,35 @@ export const STYLE_OPTICS_CHIPS: readonly string[] = [
   'macro detail',
 ];
 
+export interface WildcardTemplate {
+  label: string;
+  template: string;
+}
+
+export const WILDCARD_TEMPLATES: readonly WildcardTemplate[] = [
+  {
+    label: 'Lighting',
+    template: '{golden hour|blue hour|studio rim light|overcast softbox}',
+  },
+  {
+    label: 'Optics',
+    template: '{35mm film|85mm portrait|24mm wide angle|macro lens}',
+  },
+  {
+    label: 'Setting',
+    template: '{cyberpunk alley|brutalist concrete|misty alpine ridge|minimalist gallery}',
+  },
+  {
+    label: 'Mood',
+    template: '{cinematic film grain|editorial lookbook|architectural digest|fine art portrait}',
+  },
+];
+
+export interface WildcardExpansionResult {
+  expanded: string;
+  replacements: number;
+}
+
 export interface SelectionRange {
   start: number;
   end: number;
@@ -415,4 +444,62 @@ export function formatRelativeTimestamp(
   if (diffHours < 24) return `${diffHours}h ago`;
   const diffDays = Math.floor(diffHours / 24);
   return `${diffDays}d ago`;
+}
+
+const WILDCARD_GROUP_RE = /\{([^{}]+)\}/g;
+
+function parseWildcardOptions(inner: string): string[] | null {
+  if (!inner.includes('|')) return null;
+  const options = inner
+    .split('|')
+    .map((opt) => opt.trim())
+    .filter((opt) => opt.length > 0);
+  return options.length >= 2 ? options : null;
+}
+
+/**
+ * Count the number of valid `{option1|option2|...}` wildcard groups in a prompt.
+ */
+export function countPromptWildcards(text: string): number {
+  let count = 0;
+  for (const match of text.matchAll(WILDCARD_GROUP_RE)) {
+    if (parseWildcardOptions(match[1])) {
+      count++;
+    }
+  }
+  return count;
+}
+
+/**
+ * Detect whether a prompt contains at least one `{option1|option2|...}` wildcard group
+ * with at least two `|`-separated choices.
+ */
+export function hasPromptWildcards(text: string): boolean {
+  return countPromptWildcards(text) > 0;
+}
+
+/**
+ * Replace each `{option1|option2|...}` wildcard group with a randomly selected
+ * trimmed option, returning the expanded prompt and replacement count.
+ */
+export function expandPromptWildcards(
+  text: string,
+  rng: () => number = Math.random
+): WildcardExpansionResult {
+  let replacements = 0;
+  const expanded = text.replace(WILDCARD_GROUP_RE, (fullMatch, inner: string) => {
+    const options = parseWildcardOptions(inner);
+    if (!options) {
+      return fullMatch;
+    }
+    const raw = rng();
+    const safeUnit = Number.isFinite(raw)
+      ? Math.min(0.999999999999, Math.max(0, raw))
+      : 0;
+    const index = Math.floor(safeUnit * options.length);
+    replacements++;
+    return options[index];
+  });
+
+  return { expanded, replacements };
 }

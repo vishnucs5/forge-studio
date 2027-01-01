@@ -12,6 +12,7 @@ from app.api.generations import router as generations_router
 from app.api.health import router as health_router
 from app.api.loras import router as loras_router
 from app.api.models import router as models_router
+from app.api.postprocess import router as postprocess_router
 from app.api.presets import router as presets_router
 from app.api.queue import router as queue_router
 from app.api.status import router as status_router
@@ -67,6 +68,7 @@ app.include_router(presets_router, prefix="/api")
 app.include_router(queue_router, prefix="/api")
 app.include_router(copilot_router, prefix="/api")
 app.include_router(diagnostics_router, prefix="/api")
+app.include_router(postprocess_router, prefix="/api")
 app.include_router(ws_router, prefix="/api")
 
 

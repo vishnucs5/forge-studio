@@ -1,9 +1,56 @@
+import asyncio
 import json
+from pathlib import Path
+from unittest.mock import AsyncMock
 import pytest
+import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+
+from app.api import generations as generations_api
+from app.database import Base, get_db
 from app.main import app
+from app.services.comfyui_client import ComfyUIClient
 from app.services.preset_engine import preset_engine
 from app.schemas.preset import PresetModel, PresetCreateRequest
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def isolated_db(tmp_path: Path, monkeypatch):
+    """Run every preset test against an isolated temporary SQLite database."""
+    db_file = tmp_path / "test_presets.db"
+    engine = create_async_engine(
+        f"sqlite+aiosqlite:///{db_file}",
+        future=True,
+        connect_args={"timeout": 30.0},
+    )
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+
+    session_maker = async_sessionmaker(
+        engine, class_=AsyncSession, expire_on_commit=False
+    )
+
+    async def _override_get_db():
+        async with session_maker() as session:
+            yield session
+
+    app.dependency_overrides[get_db] = _override_get_db
+    monkeypatch.setattr(generations_api, "async_session_maker", session_maker)
+    monkeypatch.setattr(ComfyUIClient, "is_available", AsyncMock(return_value=False))
+
+    try:
+        yield session_maker
+    finally:
+        pending = list(generations_api.active_tasks.values())
+        for task in pending:
+            if not task.done():
+                task.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+        generations_api.active_tasks.clear()
+        app.dependency_overrides.pop(get_db, None)
+        await engine.dispose()
 
 
 @pytest.mark.asyncio
@@ -240,17 +287,22 @@ async def test_export_and_import_roundtrip():
         assert export_data["schema_version"] == 1
         assert "exported_at" in export_data
         assert isinstance(export_data["presets"], list)
-        assert any(p["name"] == "Export Test Preset" for p in export_data["presets"])
+        assert len(export_data["presets"]) == 1
+        assert export_data["presets"][0]["name"] == "Export Test Preset"
 
         # Import
         res_import = await ac.post("/api/presets/import", json=export_data)
         assert res_import.status_code == 200
         import_res = res_import.json()
-        assert import_res["imported_count"] >= 1
+        assert import_res["imported_count"] == 1
         assert len(import_res["errors"]) == 0
 
-        # Clean up original
-        await ac.delete(f"/api/presets/{created_id}")
+        # Clean up original and imported presets
+        res_list = await ac.get("/api/presets")
+        assert res_list.status_code == 200
+        for p in res_list.json():
+            if not p["is_built_in"]:
+                await ac.delete(f"/api/presets/{p['id']}")
 
 
 @pytest.mark.asyncio

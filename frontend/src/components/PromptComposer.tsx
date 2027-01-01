@@ -5,6 +5,7 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  Dices,
   EyeOff,
   History,
   Minus,
@@ -20,11 +21,15 @@ import {
   PromptHistoryItem,
   STYLE_OPTICS_CHIPS,
   SelectionRange,
+  WILDCARD_TEMPLATES,
   adjustPromptWeight,
   clearPromptHistory,
+  countPromptWildcards,
   deletePromptHistoryEntry,
+  expandPromptWildcards,
   formatRelativeTimestamp,
   hasPromptTag,
+  hasPromptWildcards,
   loadPromptHistory,
   savePromptHistoryEntry,
   togglePromptTag,
@@ -206,6 +211,33 @@ export const PromptComposer: React.FC = () => {
   const activeStyleCount = STYLE_OPTICS_CHIPS.filter((chip) =>
     hasPromptTag(prompt, chip)
   ).length;
+  const hasWildcards = hasPromptWildcards(prompt);
+  const wildcardSlotCount = hasWildcards ? countPromptWildcards(prompt) : 0;
+
+  const handleRollWildcards = () => {
+    if (!hasWildcards) return;
+    // Persist the original wildcard template before randomizing in-place
+    handleSaveToHistory(prompt, negative_prompt);
+    const { expanded, replacements } = expandPromptWildcards(prompt);
+    if (replacements > 0) {
+      selectionRef.current = null;
+      setPrompt(expanded);
+    }
+  };
+
+  const handleInsertWildcardTemplate = (template: string) => {
+    selectionRef.current = null;
+    if (hasPromptTag(prompt, template) || !prompt.includes(template)) {
+      setPrompt(togglePromptTag(prompt, template));
+      return;
+    }
+    const cleaned = prompt
+      .replace(template, '')
+      .replace(/\s*,\s*,+/g, ', ')
+      .replace(/^[\s,]+|[\s,]+$/g, '')
+      .replace(/\s{2,}/g, ' ');
+    setPrompt(cleaned);
+  };
 
   return (
     <div className="space-y-4">
@@ -259,6 +291,32 @@ export const PromptComposer: React.FC = () => {
             >
               {prompt.length} / {promptLimit}
             </span>
+
+            {hasWildcards && (
+              <div className="inline-flex items-center gap-1">
+                <span
+                  title={`${wildcardSlotCount} wildcard ${
+                    wildcardSlotCount === 1 ? 'slot' : 'slots'
+                  } detected`}
+                  aria-label={`${wildcardSlotCount} wildcard ${
+                    wildcardSlotCount === 1 ? 'slot' : 'slots'
+                  } detected`}
+                  className="text-[10px] font-mono px-1.5 py-0.5 rounded-md bg-accent/10 border border-accent/30 text-accent"
+                >
+                  {wildcardSlotCount} {wildcardSlotCount === 1 ? 'slot' : 'slots'}
+                </span>
+                <button
+                  type="button"
+                  onClick={handleRollWildcards}
+                  title="Save template to history and roll random options for all wildcard slots"
+                  aria-label="Roll wildcards in prompt"
+                  className="text-[10px] font-mono px-1.5 py-0.5 rounded-md border bg-accent/15 border-accent/40 text-accent hover:bg-accent/25 hover:border-accent/60 inline-flex items-center gap-1 transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
+                >
+                  <Dices className="w-2.5 h-2.5" />
+                  Roll Wildcards
+                </button>
+              </div>
+            )}
 
             <button
               type="button"
@@ -451,31 +509,68 @@ export const PromptComposer: React.FC = () => {
           </button>
 
           {styleOpticsOpen && (
-            <div className="px-2.5 pb-2 pt-0.5 flex flex-wrap gap-1.5">
-              {STYLE_OPTICS_CHIPS.map((chip) => {
-                const isActive = hasPromptTag(prompt, chip);
-                return (
-                  <button
-                    key={chip}
-                    type="button"
-                    onClick={() => setPrompt(togglePromptTag(prompt, chip))}
-                    aria-pressed={isActive}
-                    aria-label={`${isActive ? 'Remove' : 'Add'} ${chip}`}
-                    className={`text-[10px] px-2 py-0.5 rounded-md border font-mono inline-flex items-center gap-1 transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent ${
-                      isActive
-                        ? 'bg-accent/20 border-accent/40 text-accent font-medium hover:bg-accent/25'
-                        : 'bg-surface-elevated border-border-subtle text-text-muted hover:text-text-primary hover:border-border-strong'
-                    }`}
-                  >
-                    {isActive ? (
-                      <Check className="w-2.5 h-2.5" />
-                    ) : (
-                      <span>+</span>
-                    )}
-                    {chip}
-                  </button>
-                );
-              })}
+            <div className="px-2.5 pb-2 pt-0.5 space-y-2">
+              <div className="flex flex-wrap gap-1.5">
+                {STYLE_OPTICS_CHIPS.map((chip) => {
+                  const isActive = hasPromptTag(prompt, chip);
+                  return (
+                    <button
+                      key={chip}
+                      type="button"
+                      onClick={() => setPrompt(togglePromptTag(prompt, chip))}
+                      aria-pressed={isActive}
+                      aria-label={`${isActive ? 'Remove' : 'Add'} ${chip}`}
+                      className={`text-[10px] px-2 py-0.5 rounded-md border font-mono inline-flex items-center gap-1 transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent ${
+                        isActive
+                          ? 'bg-accent/20 border-accent/40 text-accent font-medium hover:bg-accent/25'
+                          : 'bg-surface-elevated border-border-subtle text-text-muted hover:text-text-primary hover:border-border-strong'
+                      }`}
+                    >
+                      {isActive ? (
+                        <Check className="w-2.5 h-2.5" />
+                      ) : (
+                        <span>+</span>
+                      )}
+                      {chip}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Wildcard Slots Row */}
+              <div className="pt-1.5 border-t border-border-subtle/70 flex items-center flex-wrap gap-1.5">
+                <span className="text-[10px] font-mono uppercase tracking-wider text-text-dim flex items-center gap-1 mr-0.5">
+                  <Dices className="w-2.5 h-2.5 text-accent" />
+                  Wildcard Slots:
+                </span>
+                {WILDCARD_TEMPLATES.map((item) => {
+                  const isInserted =
+                    hasPromptTag(prompt, item.template) ||
+                    prompt.includes(item.template);
+                  return (
+                    <button
+                      key={item.label}
+                      type="button"
+                      onClick={() => handleInsertWildcardTemplate(item.template)}
+                      aria-pressed={isInserted}
+                      title={`${isInserted ? 'Remove' : 'Insert'} ${item.template}`}
+                      aria-label={`${isInserted ? 'Remove' : 'Insert'} ${item.label} wildcard slot`}
+                      className={`text-[10px] px-2 py-0.5 rounded-md border font-mono inline-flex items-center gap-1 transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent ${
+                        isInserted
+                          ? 'bg-accent/20 border-accent/40 text-accent font-medium hover:bg-accent/25'
+                          : 'bg-surface-elevated border-border-subtle text-text-muted hover:text-text-primary hover:border-border-strong'
+                      }`}
+                    >
+                      {isInserted ? (
+                        <Check className="w-2.5 h-2.5" />
+                      ) : (
+                        <span>+</span>
+                      )}
+                      {`{${item.label}}`}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           )}
         </div>

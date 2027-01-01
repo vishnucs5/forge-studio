@@ -1,6 +1,6 @@
 import uuid
 from datetime import datetime, timezone
-from sqlalchemy import BigInteger, Column, DateTime, Float, Integer, String, Text
+from sqlalchemy import BigInteger, Boolean, Column, DateTime, Float, Integer, String, Text
 from app.database import Base
 
 
@@ -58,6 +58,7 @@ class GenerationRecord(Base):
     duration_ms = Column(Integer, nullable=True)
     error_message = Column(Text, nullable=True)
     comfy_prompt_id = Column(String(100), nullable=True)
+    is_favorite = Column(Boolean, nullable=False, default=False)
 
     def to_dict(self) -> dict:
         return {
@@ -102,4 +103,5 @@ class GenerationRecord(Base):
             "duration_ms": self.duration_ms,
             "error_message": self.error_message,
             "comfy_prompt_id": self.comfy_prompt_id,
+            "is_favorite": bool(self.is_favorite) if self.is_favorite is not None else False,
         }

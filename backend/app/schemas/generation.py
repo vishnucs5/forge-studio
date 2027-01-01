@@ -91,6 +91,7 @@ class GenerationResponse(BaseModel):
     gpu_telemetry_snapshot_json: str | None = None
     workflow_graph_hash: str | None = None
     asset_hashes_json: str | None = None
+    is_favorite: bool = False
 
 
 class GenerationProgressUpdate(BaseModel):
@@ -102,3 +103,16 @@ class GenerationProgressUpdate(BaseModel):
     preview_url: str | None = None
     message: str | None = None
     image_url: str | None = None
+
+
+class FavoriteUpdateRequest(BaseModel):
+    is_favorite: bool | None = None
+
+
+class FavoriteResponse(BaseModel):
+    id: str
+    is_favorite: bool
+
+
+class ExportZipRequest(BaseModel):
+    generation_ids: list[str] = Field(..., min_length=1, max_length=50)

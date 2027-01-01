@@ -17,9 +17,10 @@
 1. [Overview & System Architecture](#1-overview--system-architecture)
 2. [Key Capabilities & Workstation Features](#2-key-capabilities--workstation-features)
    - [Generation Studio (txt2img, img2img & Batch Sweeps)](#generation-studio-txt2img-img2img--batch-sweeps)
-   - [Prompt Engineering, Style Chips & Local History](#prompt-engineering-style-chips--local-history)
+   - [Prompt Engineering, Dynamic Wildcards & Local History](#prompt-engineering-dynamic-wildcards--local-history)
    - [Viewport Compare Slider, Seed Lock & Metadata Actions](#viewport-compare-slider-seed-lock--metadata-actions)
-   - [Studio Analytics & Side-by-Side Gallery Compare](#studio-analytics--side-by-side-gallery-compare)
+   - [Image Upscaler & PNG Info Reader](#image-upscaler--png-info-reader)
+   - [Studio Analytics, Favorites, Batch ZIP Export & Compare](#studio-analytics-favorites-batch-zip-export--compare)
    - [Interactive Inpainting Mask Studio](#interactive-inpainting-mask-studio)
    - [ControlNet Conditioning](#controlnet-conditioning)
    - [LoRA Vault & Native LoRA Training](#lora-vault--native-lora-training)
@@ -38,7 +39,7 @@
 7. [Directory Structure](#7-directory-structure)
 8. [Quickstart & Startup Commands](#8-quickstart--startup-commands)
 9. [Keyboard Shortcuts](#9-keyboard-shortcuts)
-10. [Verification & Test Suite (120 Tests)](#10-verification--test-suite-120-tests)
+10. [Verification & Test Suite (132 Tests)](#10-verification--test-suite-132-tests)
 
 ---
 
@@ -116,8 +117,9 @@ Forge Studio delivers a responsive, darkroom-aesthetic (`#11110F`) local generat
 - **Style Contradiction Guard:** Automatically flags if your negative prompt contains `"photorealistic / real photo"` while your prompt asks for a photograph, with a 1-click **[Fix for Photorealism]** action.
 - **Advanced Samplers:** Full support for `Euler`, `Euler Ancestral`, `DPM++ 2M`, `DPM++ SDE`, `DPM++ 2M SDE`, `Heun`, and `DDIM`.
 
-### Prompt Engineering, Style Chips & Local History
+### Prompt Engineering, Dynamic Wildcards & Local History
 - **Prompt Attention Weighting (`(phrase:1.1)`):** Toolbar `- Weight` and `+ Weight` controls in `PromptComposer.tsx` (backed by pure helpers in `frontend/src/lib/promptHelpers.ts`) adjust the selected text or last comma-separated phrase in `0.1` increments clamped between `0.5` and `1.8`.
+- **Dynamic Prompt Wildcards (`Roll Wildcards`, `{option1|option2}`):** Compose combinatorial prompts using `{option1|option2|...}` groups or 1-click **Wildcard Slots** chips (`Lighting`, `Optics`, `Setting`, `Mood` from `WILDCARD_TEMPLATES`). When wildcard slots are detected, the toolbar shows the active slot count and a **Roll Wildcards** button that snapshots the template into local prompt history and expands randomized choices in-place.
 - **Curated Style & Optics Quick-Chips:** Collapsible *Style & Optics* chip bar below the positive prompt (`35mm film`, `volumetric lighting`, `85mm f/1.4 bokeh`, `chiaroscuro`, `architectural photography`, `cinematic color grading`, `editorial studio lighting`, `macro detail`) with duplicate-safe 1-click toggle append/remove.
 - **Local Prompt History:** Persists up to 12 unique positive + negative prompt snapshots in `localStorage` (`forge_prompt_history_v1`) on blur or manual **Snapshot**, with a header **History** popover for 1-click restore, delete, or clear.
 
@@ -125,8 +127,14 @@ Forge Studio delivers a responsive, darkroom-aesthetic (`#11110F`) local generat
 - **Interactive Before/After Comparison Slider (`ImageCompareSlider.tsx`):** When a generated output and a source image are present, the Viewport Canvas top action bar exposes a **Compare** toggle rendering a draggable vertical split slider (pointer + `ArrowLeft`/`ArrowRight` keyboard support) with `Source` and `Result` labels.
 - **1-Click Seed Lock & Metadata Copy (`PreviewPanel.tsx`):** Lock the active generation's seed directly into the workspace with **Lock Seed** confirmation feedback, or copy formatted settings to the clipboard with **Copy Metadata JSON** alongside file export.
 
-### Studio Analytics & Side-by-Side Gallery Compare
+### Image Upscaler & PNG Info Reader
+- **Upscale Studio (`POST /api/postprocess/upscale`, `PostProcessModal.tsx`):** Upscale active completed renders or uploaded PNG/JPEG/WebP images by `1.5x`, `2x`, or `4x` (aspect-preserving cap at 4096px) using `lanczos_sharpen`, `crisp_detail`, or `bicubic` resampling with adjustable UnsharpMask sharpening (`0.0–3.0`), preserving embedded `parameters`, `forge_metadata`, and `forge_upscaled` PNG chunks.
+- **PNG Info Reader (`POST /api/postprocess/inspect-png`, `PostProcessModal.tsx`):** Drop any PNG to parse ComfyUI workflow JSON (`prompt` chunk), Automatic1111/Forge `parameters` text, and `forge_metadata` chunks (prompt, negative prompt, model, steps, CFG scale, sampler, seed, and raw chunks) with 1-click parameter transfer into the Studio form.
+
+### Studio Analytics, Favorites, Batch ZIP Export & Compare
 - **Studio Analytics Strip (`GET /api/analytics/summary`):** Collapsible summary strip at the top of `GalleryView.tsx` displaying Total Renders, Success Rate %, Average Render Time, and Top Model/Sampler.
+- **Gallery Favorites (`PATCH /api/generations/{id}/favorite`):** Starred bookmark toggle on gallery cards and the detail inspector with a **Favorites** filter pill (`GET /api/generations?favorites_only=true`) and automatic SQLite column migration (`is_favorite`).
+- **Multi-Select Batch ZIP Export (`POST /api/generations/export-zip`):** Toggle **Select** in `GalleryView.tsx` to pick up to 50 completed renders (with **Select All** / **Clear**) and download a bundled `forge_export.zip` containing deduplicated PNGs and a `manifest.json` metadata index, alongside 1-click **Upscale 2x** in the inspector.
 - **Side-by-Side Gallery Compare:** Toggle **Compare (Select 2)** in the Gallery toolbar to pick any two completed outputs and inspect them in a 2-up comparison panel with highlighted parameter differences (seed, steps, CFG scale, sampler, dimensions, and LoRAs).
 
 ### Interactive Inpainting Mask Studio
@@ -347,7 +355,7 @@ forge-studio/
 │   │   ├── components/
 │   │   │   ├── CopilotDrawer.tsx         # Qwen3-Coder 30B chat & 5 structured actions
 │   │   │   ├── ErrorBanner.tsx           # Sanitized errors & PowerShell remediation
-│   │   │   ├── GalleryView.tsx           # Output grid, analytics strip & 2-up compare
+│   │   │   ├── GalleryView.tsx           # Output grid, favorites, batch ZIP export & 2-up compare
 │   │   │   ├── GenerationSettings.tsx    # Dimensions, samplers, batch sweeps, VRAM alerts
 │   │   │   ├── Header.tsx                # Real VRAM gauge, policy selector, status
 │   │   │   ├── ImageCompareSlider.tsx    # Interactive before/after split comparison
@@ -355,10 +363,11 @@ forge-studio/
 │   │   │   ├── KeyboardShortcutsModal.tsx# Hotkey reference dialog
 │   │   │   ├── LeftRail.tsx              # Dark workstation navigation rail
 │   │   │   ├── LorasView.tsx             # LoRA Vault, trigger words & import
+│   │   │   ├── PostProcessModal.tsx      # Upscale Studio (1.5x–4x) & PNG Info metadata reader
 │   │   │   ├── PresetReviewModal.tsx     # Side-by-side parameter diff review
 │   │   │   ├── PresetsView.tsx           # 7 built-in + user preset management
 │   │   │   ├── PreviewPanel.tsx          # Viewport canvas, compare, seed lock & JSON copy
-│   │   │   ├── PromptComposer.tsx        # Prompt weighting, style chips, history & alerts
+│   │   │   ├── PromptComposer.tsx        # Prompt weighting, wildcards, style chips & history
 │   │   │   ├── RecentGenerationsStrip.tsx# Priority badges, pause/resume, cancel
 │   │   │   ├── SettingsSummary.tsx       # Live VRAM footprint & parameter chips
 │   │   │   ├── SettingsView.tsx          # 9 diagnostics probes & benchmark runner
@@ -366,7 +375,7 @@ forge-studio/
 │   │   ├── lib/
 │   │   │   ├── comfyui.ts                # ComfyUI frontend helper utilities
 │   │   │   ├── ollama.ts                 # Ollama frontend helper utilities
-│   │   │   └── promptHelpers.ts          # Prompt weighting, style tags & history helpers
+│   │   │   └── promptHelpers.ts          # Prompt weighting, wildcards, style tags & history
 │   │   ├── store/
 │   │   │   └── useStudioStore.ts         # Global Zustand workstation store
 │   │   └── types/
@@ -379,10 +388,11 @@ forge-studio/
 │   │   │   ├── controlnet.py             # ControlNet model & type discovery
 │   │   │   ├── copilot.py                # Structured advisory actions & chat
 │   │   │   ├── diagnostics.py            # 9 diagnostics checks & benchmark runner
-│   │   │   ├── generations.py            # Synthesis lifecycle, duplicate prevention
+│   │   │   ├── generations.py            # Synthesis lifecycle, favorites, ZIP export & dedupe
 │   │   │   ├── health.py                 # Service health checks
 │   │   │   ├── loras.py                  # LoRA Vault index, import, and sync
 │   │   │   ├── models.py                 # Checkpoint discovery
+│   │   │   ├── postprocess.py            # Image upscaler & ComfyUI/A1111 PNG metadata reader
 │   │   │   ├── presets.py                # Factory presets, CRUD, diff, export/import
 │   │   │   ├── queue.py                  # Pause, resume, reorder, cancel-all, interrupt
 │   │   │   ├── status.py                 # Live telemetry & observed process monitor
@@ -403,7 +413,7 @@ forge-studio/
 │   │       ├── preset_engine.py          # 7 factory presets, allowlist export/import
 │   │       ├── queue_scheduler.py        # Priority queue, starvation aging, deduplication
 │   │       └── training_engine.py        # Training coordinator
-│   └── tests/                            # Pytest suite (120 tests across 14 modules)
+│   └── tests/                            # Pytest suite (132 tests across 16 modules)
 ├── workflows/
 │   ├── txt2img.json                      # ComfyUI Text-to-Image graph template
 │   ├── img2img.json                      # ComfyUI Image-to-Image graph template
@@ -479,14 +489,14 @@ Open **[http://localhost:5173/](http://localhost:5173/)** in your browser.
 
 ---
 
-## 10. Verification & Test Suite (120 Tests)
+## 10. Verification & Test Suite (132 Tests)
 
 Forge Studio includes a comprehensive automated test suite covering all services, APIs, schedulers, and guardrails:
 
 ```powershell
 cd c:\vishnu\forge-studio\backend
 $env:PYTHONPATH="."
-c:\vishnu\.venv\Scripts\python.exe -m pytest -v
+c:\vishnu\.venv\Scripts\python.exe -m pytest tests/ -v
 ```
 
 ### Test Coverage Summary:
@@ -497,17 +507,17 @@ c:\vishnu\.venv\Scripts\python.exe -m pytest -v
 * `test_copilot_and_error_sanitizer.py` (21 tests): 120s timeout, token ceiling truncation, 5 advisory action cards, path and Bearer token redaction, transient vs permanent classification.
 * `test_diagnostics_and_benchmark.py` (11 tests): 9 diagnostic probes, 30s cache TTL, live PyTorch CUDA tensor execution, benchmark mutual exclusion, metric sampling, JSON/CSV exports.
 * `test_gallery.py` (2 tests): Prompt search, mode filtering, inspector metadata.
+* `test_gallery_favorites_export.py` (5 tests): SQLite `is_favorite` migration idempotency, favorite toggle/explicit PATCH endpoints, `favorites_only` filtering, multi-file ZIP bundling with `manifest.json` and duplicate-basename handling.
 * `test_generation_form.py` (9 tests): Form bounds validation, negative prompt checks, ControlNet input validation.
 * `test_gpu_safety.py` (18 tests): Dynamic baseline VRAM calculation, policy limits (Balanced, Quality, Speed, Conservative), atomic GPU lease coordinator with TTL and heartbeat.
 * `test_health.py` (3 tests): Health probes, database connectivity.
 * `test_lora_vault.py` (4 tests): LoRA indexing, metadata updates, trigger words, filesystem sync.
-* `test_presets.py` (8 tests): 7 factory built-in presets, user preset CRUD, immutability, side-by-side diff review, schema v1 allowlist export/import, generation reproduction.
+* `test_postprocess.py` (7 tests): Validation errors, missing-file 404 handling, aspect-preserving `1.5x–4x` upscaling with 4096px cap and PNG metadata preservation, ComfyUI JSON and A1111 `parameters` PNG inspection.
+* `test_presets.py` (8 tests): 7 factory built-in presets, user preset CRUD, immutability, side-by-side diff review, schema v1 allowlist export/import, generation reproduction (isolated temporary SQLite DB).
 * `test_queue_scheduler.py` (11 tests): Priority dispatch (P1–P3), starvation aging, 5-second SHA256 parameter deduplication, pause/resume, decoupled cancel-all-queued vs interrupt-active, crash recovery.
 * `test_training.py` (5 tests): Dataset integrity validator, caption prefix preview/apply with `.txt.bak` backup creation, native PyTorch trainer execution.
 
-```text
-============================ 120 passed in 83.32s =============================
-```
+Runs **132 tests across 16 modules** with isolated test fixtures.
 
 
 ### Frontend Typecheck & Production Build:
